@@ -2,6 +2,7 @@ import { Router } from "express";
 import {
   getUserById,
   getReviewers,
+  getAdminVerifiers,
   getUsers,
   updateUserRole,
   updateUserStatus,
@@ -29,6 +30,15 @@ router.get(
   authMiddleware,
   requirePermission(PERMISSIONS.PENGGUNA_LIHAT_REVIEWER),
   getReviewers,
+);
+
+// Daftar verifikator administrasi — untuk modal plotting terpadu.
+// Dipisah dari GET /users: STAFF_LPPM tidak punya `pengguna.lihat`.
+router.get(
+  "/users/admin-verifiers",
+  authMiddleware,
+  requirePermission(PERMISSIONS.PENGGUNA_LIHAT_REVIEWER),
+  getAdminVerifiers,
 );
 
 router.get(

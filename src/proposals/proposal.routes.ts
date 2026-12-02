@@ -9,6 +9,8 @@ import {
   assignReviewersController,
   assignReviewerManuallyController,
   reassignReviewerManuallyController,
+  plottingController,
+  setAdminVerifierController,
   createProposalController,
   deleteProposalController,
   editProposalController,
@@ -185,11 +187,14 @@ router.patch(
   updateProposalStatusController,
 );
 
-// Admin/Staff LPPM: Bulk assign reviewers secara otomatis
+// Admin/Staff LPPM: Bulk assign reviewers secara otomatis.
+// adminVerifierId (opsional) = verifikator administrasi seragam, jadi
+// route ini juga butuh izin plotting verifikator.
 router.post(
   "/proposals/bulk-assign-reviewers",
   authMiddleware,
   requirePermission(PERMISSIONS.PROPOSAL_PLOTTING),
+  requirePermission(PERMISSIONS.PROPOSAL_PLOTTING_ADMINISTRASI),
   assignReviewersController,
 );
 
@@ -209,6 +214,27 @@ router.post(
   authMiddleware,
   requirePermission(PERMISSIONS.PROPOSAL_PLOTTING),
   assignReviewerManuallyController,
+);
+
+// Admin/Staff LPPM: PLOTTING TERPADU — reviewer ilmiah DAN/ATAU
+// verifikator administrasi dalam satu transaksi. Berlaku di status
+// SUBMITTED / ADMIN_REVISION / ADMIN_VERIFIED (penugasan bisa dilakukan
+// sebelum verifikasi administrasi selesai).
+router.post(
+  "/proposals/:id/plotting",
+  authMiddleware,
+  requirePermission(PERMISSIONS.PROPOSAL_PLOTTING),
+  requirePermission(PERMISSIONS.PROPOSAL_PLOTTING_ADMINISTRASI),
+  plottingController,
+);
+
+// Admin/Staff LPPM: Set / ganti / bersihkan penugasan verifikator
+// administrasi saja (verifierId: null → kembali ke antrean klaim bebas).
+router.put(
+  "/proposals/:id/admin-verifier",
+  authMiddleware,
+  requirePermission(PERMISSIONS.PROPOSAL_PLOTTING_ADMINISTRASI),
+  setAdminVerifierController,
 );
 
 // Admin/Staff LPPM: Ubah (reassign) reviewer pada proposal SUDAH terplot.

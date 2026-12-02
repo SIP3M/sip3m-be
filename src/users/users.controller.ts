@@ -68,6 +68,39 @@ export const getReviewers = async (
   }
 };
 
+/**
+ * Daftar verifikator administrasi AKTIF — untuk modal plotting terpadu.
+ * Endpoint terpisah dari GET /users karena role STAFF_LPPM tidak memiliki
+ * permission `pengguna.lihat` (hanya `pengguna.lihat-reviewer`).
+ */
+export const getAdminVerifiers = async (
+  _req: Request,
+  res: Response,
+): Promise<Response> => {
+  try {
+    const verifiers = await prisma.users.findMany({
+      where: {
+        roles: { roles: { in: ["REVIEWER_ADMINISTRASI"] } },
+        is_active: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+      },
+      orderBy: { name: "asc" },
+    });
+
+    return res.status(200).json({ data: verifiers });
+  } catch (error) {
+    console.error("[GET_ADMIN_VERIFIERS_ERROR]", error);
+    throw new HttpError(
+      "Terjadi kesalahan saat mengambil daftar verifikator administrasi.",
+      500,
+    );
+  }
+};
+
 export const getUsers = async (
   req: Request,
   res: Response,

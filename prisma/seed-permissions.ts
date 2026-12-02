@@ -1,5 +1,5 @@
 /**
- * Seed katalog Permission (69 izin) + mapping parity role bawaan.
+ * Seed katalog Permission (70 izin) + mapping parity role bawaan.
  *
  * Jalankan: npx ts-node -r dotenv/config prisma/seed-permissions.ts
  *
@@ -37,6 +37,7 @@ const PERMISSION_CATALOG: SeedPermission[] = [
   { kode: P.PROPOSAL_SAYA, nama: "Buat & Kelola Proposal Saya", grup: "Penelitian" },
   { kode: P.PROPOSAL_STATUS, nama: "Verifikasi Status Proposal", grup: "Penelitian" },
   { kode: P.PROPOSAL_PLOTTING, nama: "Plotting Reviewer", grup: "Penelitian" },
+  { kode: P.PROPOSAL_PLOTTING_ADMINISTRASI, nama: "Plotting Verifikator Administrasi", grup: "Penelitian" },
   { kode: P.PROPOSAL_REVIEW, nama: "Review Proposal", grup: "Penelitian" },
   { kode: P.PROPOSAL_LIHAT_REVIEW, nama: "Lihat Hasil Review", grup: "Penelitian" },
   { kode: P.PROPOSAL_EXPORT, nama: "Export Proposal", grup: "Penelitian" },
@@ -162,6 +163,7 @@ const ROLE_GRANTS: Record<string, string[]> = {
     P.PENGGUNA_LIHAT, P.PENGGUNA_LIHAT_REVIEWER, P.PENGGUNA_TAMBAH, P.PENGGUNA_EDIT,
     P.PENGGUNA_HAPUS, P.PENGGUNA_UBAH_ROLE, P.PENGGUNA_UBAH_STATUS,
     P.PROPOSAL_LIHAT, P.PROPOSAL_LIHAT_DETAIL, P.PROPOSAL_STATUS, P.PROPOSAL_PLOTTING,
+    P.PROPOSAL_PLOTTING_ADMINISTRASI,
     P.PROPOSAL_LIHAT_REVIEW, P.PROPOSAL_EXPORT,
     // Override verifikasi administrasi (Ketua LPPM boleh memutuskan & menarik)
     P.PROPOSAL_VERIFIKASI_ADMINISTRASI, P.KKM_PESERTA_VERIFIKASI,
@@ -181,6 +183,7 @@ const ROLE_GRANTS: Record<string, string[]> = {
   STAFF_LPPM: [
     P.PENGGUNA_LIHAT_REVIEWER,
     P.PROPOSAL_LIHAT, P.PROPOSAL_LIHAT_DETAIL, P.PROPOSAL_STATUS, P.PROPOSAL_PLOTTING,
+    P.PROPOSAL_PLOTTING_ADMINISTRASI,
     P.PROPOSAL_LIHAT_REVIEW,
     P.PENGABDIAN_LIHAT, P.PENGABDIAN_KELOLA, P.PENGABDIAN_DOKUMEN,
     P.KEUANGAN_LIHAT, P.DASHBOARD_KKM, P.DASHBOARD_STAFF,
