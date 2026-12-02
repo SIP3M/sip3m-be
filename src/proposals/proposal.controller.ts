@@ -12,6 +12,8 @@ import {
   assignReviewerSchema,
   assignManualReviewerSchema,
   reassignReviewerSchema,
+  plottingSchema,
+  setAdminVerifierSchema,
   getAllProposalsQuerySchema,
   adminVerificationQueueQuerySchema,
   adminVerificationDecisionSchema,
@@ -35,6 +37,7 @@ import {
   autoAssignReviewerService,
   assignReviewerManualService,
   reassignReviewerService,
+  setAdminVerifierService,
   getReviewerCandidatesService,
   getAdminVerificationQueue,
   getAdminVerificationChecklist,
@@ -469,9 +472,11 @@ export const assignReviewersController = async (
 
     // Panggil Service Bulk Assign — otomatis bila reviewerId tidak diisi,
     // ke reviewer pilihan admin bila diisi (plotting massal manual).
+    // adminVerifierId (opsional) = verifikator administrasi seragam.
     const result = await autoAssignReviewerService(
       validatedData.proposalIds,
       validatedData.reviewerId,
+      validatedData.adminVerifierId,
     );
 
     return res.status(200).json(result);
@@ -623,6 +628,106 @@ export const reassignReviewerManuallyController = async (
     console.error("[REASSIGN_REVIEWER_ERROR]", error);
     return res.status(500).json({
       message: "Terjadi kesalahan pada server saat mengubah penugasan reviewer.",
+    });
+  }
+};
+
+/**
+ * POST /proposals/:id/plotting
+ * PLOTTING TERPADU — satu transaksi menugaskan reviewer ilmiah DAN/ATAU
+ * verifikator administrasi. Minimal satu field terisi.
+ * Berlaku di status SUBMITTED / ADMIN_REVISION / ADMIN_VERIFIED.
+ */
+export const plottingController = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<Response> => {
+  try {
+    if (!req.user?.userId) {
+      throw new HttpError("Unauthorized", 401);
+    }
+
+    const proposalId = Number(req.params.id);
+    if (isNaN(proposalId)) {
+      return res.status(400).json({ message: "ID proposal tidak valid." });
+    }
+
+    const validatedData = plottingSchema.parse(req.body);
+
+    const result = await assignReviewerManualService(
+      proposalId,
+      validatedData.reviewerId,
+      validatedData.adminVerifierId,
+    );
+
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      const zodError = error as z.ZodError;
+
+      return res.status(400).json({
+        message: "Validasi gagal.",
+        errors: zodError.issues,
+      });
+    }
+
+    if (error instanceof HttpError) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+
+    console.error("[PLOTTING_ERROR]", error);
+    return res.status(500).json({
+      message: "Terjadi kesalahan pada server saat melakukan plotting.",
+    });
+  }
+};
+
+/**
+ * PUT /proposals/:id/admin-verifier
+ * Set / ganti / bersihkan penugasan verifikator administrasi saja
+ * (reviewer tidak disentuh). `verifierId: null` = kembali ke antrean
+ * klaim bebas.
+ */
+export const setAdminVerifierController = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<Response> => {
+  try {
+    if (!req.user?.userId) {
+      throw new HttpError("Unauthorized", 401);
+    }
+
+    const proposalId = Number(req.params.id);
+    if (isNaN(proposalId)) {
+      return res.status(400).json({ message: "ID proposal tidak valid." });
+    }
+
+    const validatedData = setAdminVerifierSchema.parse(req.body);
+
+    const result = await setAdminVerifierService(
+      proposalId,
+      validatedData.verifierId,
+      req.user.userId,
+    );
+
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      const zodError = error as z.ZodError;
+
+      return res.status(400).json({
+        message: "Validasi gagal.",
+        errors: zodError.issues,
+      });
+    }
+
+    if (error instanceof HttpError) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+
+    console.error("[SET_ADMIN_VERIFIER_ERROR]", error);
+    return res.status(500).json({
+      message: "Terjadi kesalahan pada server saat mengubah penugasan verifikator.",
     });
   }
 };

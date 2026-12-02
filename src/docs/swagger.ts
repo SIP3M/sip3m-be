@@ -1812,6 +1812,76 @@ Mengambil daftar user yang memiliki role **REVIEWER** atau **REVIEWER_EKSTERNAL*
         },
       },
 
+      "/users/admin-verifiers": {
+        get: {
+          tags: ["Users"],
+          summary: "Get list verifikator administrasi (untuk plotting terpadu)",
+          description: `
+Mengambil daftar user yang memiliki role **REVIEWER_ADMINISTRASI** dan berstatus aktif.
+
+**Role akses (permission \`pengguna.lihat-reviewer\`):**
+- KETUA_LPPM
+- STAFF_LPPM
+
+**Catatan:**
+- Dipakai FE pada modal plotting terpadu (kolom Verifikator Administrasi).
+- **Terpisah dari \`GET /users\`** karena STAFF_LPPM tidak memiliki permission \`pengguna.lihat\`.
+- Hanya mengembalikan field \`id\`, \`name\`, dan \`email\`; diurutkan berdasarkan \`name\` ascending.
+          `,
+          security: [{ bearerAuth: [] }],
+          responses: {
+            200: {
+              description: "Daftar verifikator administrasi berhasil diambil",
+              content: {
+                "application/json": {
+                  example: {
+                    data: [
+                      {
+                        id: 943,
+                        name: "Reviewer Admin Test",
+                        email: "reviewer.admin.test@lppm.local",
+                      },
+                      {
+                        id: 951,
+                        name: "Verifikator A",
+                        email: "verifikator@kampus.ac.id",
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            401: {
+              description: "Unauthorized — token tidak valid atau tidak dikirim",
+              content: {
+                "application/json": { example: { message: "Unauthorized." } },
+              },
+            },
+            403: {
+              description: "Forbidden — tidak memiliki pengguna.lihat-reviewer",
+              content: {
+                "application/json": {
+                  example: {
+                    message: "You do not have permission to access this resource.",
+                  },
+                },
+              },
+            },
+            500: {
+              description: "Internal server error",
+              content: {
+                "application/json": {
+                  example: {
+                    message:
+                      "Terjadi kesalahan saat mengambil daftar verifikator administrasi.",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+
       "/users/{id}": {
         get: {
           tags: ["Users"],
@@ -4687,7 +4757,7 @@ Endpoint untuk plotting **banyak proposal sekaligus** dalam dua mode:
 - STAFF_LPPM
 
 **Aturan umum (per proposal):**
-- Proposal harus berstatus \`ADMIN_VERIFIED\` dan belum pernah terplot — yang bermasalah **dilewati dan masuk daftar \`failed\`** beserta alasannya (proses proposal lain tetap lanjut).
+- Proposal harus berstatus \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` dan belum pernah terplot — yang bermasalah **dilewati dan masuk daftar \`failed\`** beserta alasannya (proses proposal lain tetap lanjut).
 
 **Aturan pemilihan reviewer mode otomatis:**
 - User aktif dengan role REVIEWER / REVIEWER_EKSTERNAL, fakultasnya sama dengan fakultas proposal (sebidang).
@@ -4698,11 +4768,18 @@ Endpoint untuk plotting **banyak proposal sekaligus** dalam dua mode:
 - Reviewer divalidasi sekali di awal (aktif + role REVIEWER/REVIEWER_EKSTERNAL) — bila tidak valid seluruh request ditolak 404.
 - Per proposal: konflik kepentingan (ketua/anggota tim) **diblokir** → masuk \`failed\`; lintas fakultas diizinkan.
 
+**Verifikator administrasi (opsional, \`adminVerifierId\`):**
+- Satu verifikator yang sama ditugaskan ke SEMUA proposal yang berhasil (plotting massal seragam).
+- Kombinasi beda-beda per proposal dilakukan lewat \`POST /proposals/{id}/plotting\`.
+- Divalidasi sekali di awal (aktif + role REVIEWER_ADMINISTRASI); COI diperiksa per proposal.
+- Bila proposal sedang dikerjakan verifikator lain → masuk \`failed\`.
+- Butuh permission \`proposal.plotting-administrasi\` juga.
+
 **Setelah berhasil (per proposal):**
 - Data reviewer disimpan ke tabel \`ProposalReviewers\`.
-- Status proposal berubah menjadi \`UNDER_REVIEW\`.
-- Notifikasi dikirim ke reviewer dan pemilik proposal.
-- Hasil sukses menyertakan \`reviewerId\` dan \`reviewerName\` — tampilkan ke admin sebagai hasil plotting.
+- Status → \`UNDER_REVIEW\` hanya bila proposal sudah \`ADMIN_VERIFIED\`; selain itu status tetap (gate tetap berurutan — \`LOLOS\` nanti mendorong ke \`UNDER_REVIEW\` karena reviewer sudah terplot).
+- Notifikasi dikirim ke reviewer, verifikator administrasi (bila ditugaskan), dan pemilik proposal (bila review langsung dimulai).
+- Hasil sukses menyertakan \`reviewerId\`, \`reviewerName\`, dan bila diisi \`adminVerifierId\`/\`adminVerifierName\` — tampilkan ke admin sebagai hasil plotting.
 
 **Catatan: untuk mengganti reviewer yang sudah terplot gunakan \`PUT /proposals/{id}/reviewer\`.**
           `,
@@ -4727,6 +4804,12 @@ Endpoint untuk plotting **banyak proposal sekaligus** dalam dua mode:
                         "Opsional — bila diisi, semua proposal yang valid ditugaskan ke reviewer ini (mode manual); tanpa field ini → mode otomatis.",
                       example: 5,
                     },
+                    adminVerifierId: {
+                      type: "number",
+                      description:
+                        "Opsional — verifikator administrasi yang sama untuk semua proposal yang berhasil (plotting massal seragam).",
+                      example: 943,
+                    },
                   },
                 },
               },
@@ -4746,6 +4829,8 @@ Endpoint untuk plotting **banyak proposal sekaligus** dalam dua mode:
                           title: "Penelitian AI untuk Pertanian",
                           reviewerId: 5,
                           reviewerName: "Dr. Budi Santoso",
+                          adminVerifierId: 943,
+                          adminVerifierName: "Reviewer Admin Test",
                         },
                       ],
                       failed: [
@@ -4932,16 +5017,17 @@ Endpoint untuk plotting **manual**: admin memilih sendiri reviewer yang paling c
 - STAFF_LPPM
 
 **Aturan:**
-- Proposal harus berstatus \`ADMIN_VERIFIED\` (lolos verifikasi administrasi) dan **belum pernah terplot**.
+- Proposal harus berstatus \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` dan **belum pernah terplot**.
 - **Bila sudah terplot, gunakan \`PUT /proposals/{id}/reviewer\`** untuk mengganti reviewer — permintaan ini ditolak dengan 409.
 - Reviewer harus user aktif dengan role REVIEWER / REVIEWER_EKSTERNAL.
 - **Konflik kepentingan DIBLOKIR** (409): ketua peneliti atau nama tercatat sebagai anggota tim.
 - Lintas fakultas **diizinkan** — silakan pilih ahli lintas bidang bila memang paling cocok.
+- Endpoint ini **hanya untuk reviewer** (backward compat). Untuk menugaskan verifikator administrasi bersamaan gunakan \`POST /proposals/{id}/plotting\`.
 
 **Setelah berhasil:**
 - Data reviewer disimpan ke tabel \`ProposalReviewers\`.
-- Status proposal berubah menjadi \`UNDER_REVIEW\` (bila belum).
-- Notifikasi dikirim ke reviewer dan pemilik proposal.
+- Status → \`UNDER_REVIEW\` hanya bila proposal sudah \`ADMIN_VERIFIED\`; bila masih \`SUBMITTED\`/\`ADMIN_REVISION\` status tetap (reviewer mulai menilai setelah administrasi LOLOS).
+- Notifikasi dikirim ke reviewer dan (bila review langsung dimulai) pemilik proposal.
 - Respons menyertakan data reviewer (\`id\`, \`name\`, \`faculty\`, \`is_sebidang\`) untuk langsung ditampilkan di FE.
           `,
           security: [{ bearerAuth: [] }],
@@ -5250,6 +5336,355 @@ Endpoint untuk **mengganti reviewer** pada proposal yang sudah terplot.
                   example: {
                     message:
                       "Terjadi kesalahan pada server saat mengubah penugasan reviewer.",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+
+      "/proposals/{id}/plotting": {
+        post: {
+          tags: ["Proposal"],
+          summary: "Plotting terpadu — reviewer ilmiah DAN/ATAU verifikator administrasi",
+          description: `
+Endpoint **plotting terpadu**: satu transaksi menugaskan reviewer ilmiah dan/atau verifikator administrasi untuk satu proposal — penggabungan "Pilih Reviewer" + penugasan verifikator dalam satu aksi.
+
+**Role akses (permission \`proposal.plotting\` + \`proposal.plotting-administrasi\`):**
+- KETUA_LPPM
+- STAFF_LPPM
+
+**Aturan:**
+- **Minimal satu field terisi** (\`reviewerId\` dan/atau \`adminVerifierId\`) — keduanya kosong → 400.
+- Berlaku di status \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` — penugasan bisa dilakukan **sebelum** verifikasi administrasi selesai (gate tetap berurutan).
+- \`reviewerId\`: reviewer harus aktif + role REVIEWER/REVIEWER_EKSTERNAL; **sudah terplot → 409** (gunakan \`PUT /proposals/{id}/reviewer\`).
+- \`adminVerifierId\` number → tugaskan; \`null\` → bersihkan (kembali ke antrean klaim bebas); tidak dikirim → tidak disentuh.
+- Verifikator harus aktif + role REVIEWER_ADMINISTRASI; **konflik kepentingan DIBLOKIR** (bukan ketua/anggota tim).
+- Tidak boleh menarik penugasan yang **sedang dikerjakan** verifikator lain → 409.
+
+**Status akhir:**
+- Reviewer ditugaskan DAN proposal \`ADMIN_VERIFIED\` → \`UNDER_REVIEW\` (review langsung dimulai).
+- Selain itu status **tetap** — misal \`SUBMITTED\` → tetap \`SUBMITTED\`; nanti saat administrasi \`LOLOS\`, \`submitAdminVerification\` mendorong ke \`UNDER_REVIEW\` bila reviewer sudah terplot.
+- Tanpa pilihan verifikator (\`adminVerifierId\` tidak dikirim/\`null\`) → proposal tetap di sistem klaim bebas.
+
+**Notifikasi:** verifikator administrasi (bila ditugaskan), reviewer (bila ditugaskan), pemilik proposal (hanya bila review langsung dimulai).
+
+**Catatan:** kombinasi beda-beda per proposal (mis. prop A → reviewer X + adm Y, prop B → reviewer Z + adm Y) dilakukan endpoint ini per proposal; untuk massal seragam pakai \`POST /proposals/bulk-assign-reviewers\`.
+          `,
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              description: "ID proposal",
+              schema: { type: "integer", example: 12 },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  description: "Minimal satu field terisi.",
+                  properties: {
+                    reviewerId: {
+                      type: "number",
+                      description: "ID reviewer ilmiah (opsional).",
+                      example: 5,
+                    },
+                    adminVerifierId: {
+                      type: "number",
+                      nullable: true,
+                      description:
+                        "ID verifikator administrasi — number = tugaskan, null = bersihkan, tidak dikirim = tidak disentuh.",
+                      example: 943,
+                    },
+                  },
+                },
+                examples: {
+                  keduanya: {
+                    summary: "Reviewer + verifikator sekaligus",
+                    value: { reviewerId: 5, adminVerifierId: 943 },
+                  },
+                  hanyaReviewer: {
+                    summary: "Hanya reviewer (verifikator tetap klaim bebas)",
+                    value: { reviewerId: 5 },
+                  },
+                  hanyaVerifikator: {
+                    summary: "Hanya verifikator — reviewer menyusul",
+                    value: { adminVerifierId: 943 },
+                  },
+                  bersihkan: {
+                    summary: "Bersihkan penugasan verifikator",
+                    value: { adminVerifierId: null },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "Penugasan tersimpan",
+              content: {
+                "application/json": {
+                  example: {
+                    message:
+                      'Reviewer "Dr. Budi Santoso" dan verifikator administrasi "Reviewer Admin Test" ditugaskan ke proposal "Penelitian AI untuk Pertanian". Status proposal menjadi UNDER_REVIEW.',
+                    data: {
+                      proposalId: 12,
+                      status: "UNDER_REVIEW",
+                      reviewer: {
+                        id: 5,
+                        name: "Dr. Budi Santoso",
+                        faculty: "Teknik",
+                        is_sebidang: true,
+                      },
+                      adminVerifier: { id: 943, name: "Reviewer Admin Test" },
+                    },
+                  },
+                },
+              },
+            },
+            400: {
+              description: "Validasi gagal — kedua field kosong atau ID tidak valid",
+              content: {
+                "application/json": {
+                  example: {
+                    message: "Validasi gagal.",
+                    errors: {
+                      reviewerId: [
+                        "Pilih minimal satu penugasan: reviewer atau verifikator administrasi.",
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+            401: {
+              description: "Unauthorized",
+              content: {
+                "application/json": { example: { message: "Unauthorized" } },
+              },
+            },
+            403: {
+              description:
+                "Forbidden — tidak memiliki proposal.plotting atau proposal.plotting-administrasi",
+              content: {
+                "application/json": {
+                  example: { message: "You do not have permission to access this resource." },
+                },
+              },
+            },
+            404: {
+              description: "Proposal / reviewer / verifikator tidak ditemukan",
+              content: {
+                "application/json": {
+                  examples: {
+                    proposal: {
+                      summary: "Proposal tidak ditemukan",
+                      value: { message: "Proposal tidak ditemukan." },
+                    },
+                    verifier: {
+                      summary: "Verifikator tidak valid",
+                      value: {
+                        message:
+                          "Verifikator administrasi tidak ditemukan, tidak aktif, atau bukan reviewer administrasi.",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            409: {
+              description:
+                "Status tidak mengizinkan plotting / sudah terplot / COI / penugasan sedang dikerjakan",
+              content: {
+                "application/json": {
+                  examples: {
+                    wrongStatus: {
+                      summary: "Status di luar SUBMITTED/ADMIN_REVISION/ADMIN_VERIFIED",
+                      value: {
+                        message:
+                          "Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: UNDER_REVIEW.",
+                      },
+                    },
+                    alreadyPlotted: {
+                      summary: "Sudah terplot reviewer",
+                      value: {
+                        message:
+                          "Proposal sudah terplot reviewer — gunakan ubah penugasan (PUT /proposals/:id/reviewer) untuk mengganti reviewer.",
+                      },
+                    },
+                    conflict: {
+                      summary: "Konflik kepentingan verifikator",
+                      value: {
+                        message:
+                          'Konflik kepentingan: "Reviewer Admin Test" tercatat sebagai anggota tim pada proposal ini.',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            500: {
+              description: "Internal server error",
+              content: {
+                "application/json": {
+                  example: {
+                    message: "Terjadi kesalahan pada server saat melakukan plotting.",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+
+      "/proposals/{id}/admin-verifier": {
+        put: {
+          tags: ["Proposal"],
+          summary: "Set / ganti / bersihkan penugasan verifikator administrasi",
+          description: `
+Mengubah **hanya** penugasan verifikator administrasi (reviewer tidak disentuh) — dipakai FE untuk mengedit penugasan yang sudah ada.
+
+**Role akses (permission \`proposal.plotting-administrasi\`):**
+- KETUA_LPPM
+- STAFF_LPPM
+
+**Aturan:**
+- Berlaku di status \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` — selain itu 409.
+- \`verifierId\` number → tugaskan/menimpa; **sama dengan yang sekarang → 409**.
+- \`verifierId\` null → bersihkan (kembali ke antrean klaim bebas); bila memang tidak ada penugasan → 409.
+- Verifikator harus aktif + role REVIEWER_ADMINISTRASI; **konflik kepentingan DIBLOKIR**.
+- Penugasan lama yang **sedang dikerjakan** (\`admin_claimed_at\` terisi) tidak boleh ditarik → 409.
+- Klaim selalu di-reset — verifikator baru harus klik Klaim untuk mulai.
+
+**Catatan:** penugasan **melekat** saat siklus revisi (REVISI / tarik-kembali tidak menghapusnya).
+          `,
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              description: "ID proposal",
+              schema: { type: "integer", example: 12 },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  required: ["verifierId"],
+                  properties: {
+                    verifierId: {
+                      type: "number",
+                      nullable: true,
+                      description: "ID verifikator baru, atau null untuk membersihkan.",
+                      example: 943,
+                    },
+                  },
+                },
+                examples: {
+                  tugaskan: { value: { verifierId: 943 } },
+                  bersihkan: { value: { verifierId: null } },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "Penugasan verifikator diperbarui",
+              content: {
+                "application/json": {
+                  example: {
+                    message:
+                      'Proposal "Penelitian AI untuk Pertanian" ditugaskan ke verifikator "Reviewer Admin Test".',
+                    data: {
+                      proposalId: 12,
+                      status: "SUBMITTED",
+                      adminVerifier: { id: 943, name: "Reviewer Admin Test" },
+                    },
+                  },
+                },
+              },
+            },
+            400: {
+              description: "Validasi gagal atau ID proposal tidak valid",
+              content: {
+                "application/json": {
+                  example: {
+                    message: "Validasi gagal.",
+                    errors: { verifierId: ["verifierId harus berupa angka."] },
+                  },
+                },
+              },
+            },
+            401: {
+              description: "Unauthorized",
+              content: {
+                "application/json": { example: { message: "Unauthorized" } },
+              },
+            },
+            403: {
+              description: "Forbidden — tidak memiliki proposal.plotting-administrasi",
+              content: {
+                "application/json": {
+                  example: { message: "You do not have permission to access this resource." },
+                },
+              },
+            },
+            404: {
+              description: "Proposal atau verifikator tidak ditemukan",
+              content: {
+                "application/json": {
+                  example: {
+                    message:
+                      "Verifikator administrasi tidak ditemukan, tidak aktif, atau bukan reviewer administrasi.",
+                  },
+                },
+              },
+            },
+            409: {
+              description:
+                "Status tidak mengizinkan / verifikator sama / sedang dikerjakan / tidak ada penugasan",
+              content: {
+                "application/json": {
+                  examples: {
+                    wrongStatus: {
+                      summary: "Status di luar yang diizinkan",
+                      value: {
+                        message:
+                          "Penugasan verifikator hanya bisa diubah untuk status SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: UNDER_REVIEW.",
+                      },
+                    },
+                    inProgress: {
+                      summary: "Sedang dikerjakan verifikator lain",
+                      value: {
+                        message:
+                          "Proposal sedang dikerjakan verifikator lain — tunggu hingga selesai sebelum mengganti penugasan.",
+                      },
+                    },
+                    sameVerifier: {
+                      summary: "Verifikator sama",
+                      value: {
+                        message: "Verifikator tersebut sudah menjadi verifikator proposal ini.",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            500: {
+              description: "Internal server error",
+              content: {
+                "application/json": {
+                  example: {
+                    message:
+                      "Terjadi kesalahan pada server saat mengubah penugasan verifikator.",
                   },
                 },
               },

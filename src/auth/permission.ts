@@ -22,6 +22,7 @@ export const PERMISSIONS = {
   PROPOSAL_SAYA: "proposal.saya",
   PROPOSAL_STATUS: "proposal.status",
   PROPOSAL_PLOTTING: "proposal.plotting",
+  PROPOSAL_PLOTTING_ADMINISTRASI: "proposal.plotting-administrasi",
   PROPOSAL_REVIEW: "proposal.review",
   PROPOSAL_LIHAT_REVIEW: "proposal.lihat-review",
   PROPOSAL_EXPORT: "proposal.export",

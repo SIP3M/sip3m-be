@@ -322,6 +322,13 @@ export const assignReviewerSchema = z.object({
     .int("reviewerId harus berupa bilangan bulat.")
     .positive("reviewerId harus lebih besar dari 0.")
     .optional(),
+  // Opsional — verifikator administrasi SERAGAM untuk semua proposal yang
+  // dicentang. Kombinasi beda-beda per proposal pakai POST /:id/plotting.
+  adminVerifierId: z
+    .number({ message: "adminVerifierId harus berupa angka." })
+    .int("adminVerifierId harus berupa bilangan bulat.")
+    .positive("adminVerifierId harus lebih besar dari 0.")
+    .optional(),
 });
 
 // Assign reviewer MANUAL per proposal (plotting manual oleh admin).
@@ -337,6 +344,39 @@ export const assignManualReviewerSchema = z.object({
 // Ubah reviewer pada proposal yang SUDAH terplot (reassign) — request
 // body sama dengan assign manual.
 export const reassignReviewerSchema = assignManualReviewerSchema;
+
+// PLOTTING TERPADU (POST /proposals/:id/plotting) — satu transaksi untuk
+// reviewer ilmiah DAN/ATAU verifikator administrasi. Minimal satu terisi.
+export const plottingSchema = z
+  .object({
+    reviewerId: z
+      .number({ message: "reviewerId harus berupa angka." })
+      .int("reviewerId harus berupa bilangan bulat.")
+      .positive("reviewerId harus lebih besar dari 0.")
+      .optional(),
+    // number = tugaskan; null = bersihkan (kembali ke antrean klaim bebas);
+    // tidak dikirim = tidak disentuh.
+    adminVerifierId: z
+      .number({ message: "adminVerifierId harus berupa angka." })
+      .int("adminVerifierId harus berupa bilangan bulat.")
+      .positive("adminVerifierId harus lebih besar dari 0.")
+      .nullable()
+      .optional(),
+  })
+  .refine((d) => d.reviewerId !== undefined || d.adminVerifierId !== undefined, {
+    message: "Pilih minimal satu penugasan: reviewer atau verifikator administrasi.",
+    path: ["reviewerId"],
+  });
+
+// Set / ganti / bersihkan penugasan verifikator administrasi
+// (PUT /proposals/:id/admin-verifier) — tanpa menyentuh reviewer.
+export const setAdminVerifierSchema = z.object({
+  verifierId: z
+    .number({ message: "verifierId harus berupa angka." })
+    .int("verifierId harus berupa bilangan bulat.")
+    .positive("verifierId harus lebih besar dari 0.")
+    .nullable(),
+});
 
 export type AssignManualReviewerInput = z.infer<
   typeof assignManualReviewerSchema
