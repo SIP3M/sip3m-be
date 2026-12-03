@@ -6,6 +6,7 @@ import {
   AdminVerificationDecision,
   PengabdianStatus,
   ProposalStatus,
+  StatusPencairanDana,
 } from "../generated/prisma/enums";
 import { recordAudit } from "../audit/audit.service";
 import { resolveSkemaForSearch } from "../master/referensi/referensi.service";
@@ -1158,21 +1159,31 @@ export const updateProposalStatus = async (
       },
     });
 
-    // 4. Jika proposal ACCEPTED, otomatis buat PengabdianProject + Milestones default
+    // 4. Jika proposal ACCEPTED, otomatis buat PengabdianProject + Milestones default,
+    //    dan langsung setujui anggarannya (pencairan dilempar ke keuangan — satu kali approve saja)
     if (newStatus === ProposalStatus.ACCEPTED) {
+      // Penyetujuan anggaran otomatis: hanya bila belum pernah disetujui/ dicairkan
+      // (jangan menimpa status yang sudah TERCAIRKAN/DITOLAK)
+      const approveFunding = {
+        disbursement_status: StatusPencairanDana.DISETUJUI,
+        disbursement_approved_at: new Date(),
+        disbursement_approved_by: userId,
+      };
+
       // Pastikan proyek belum pernah dibuat sebelumnya (idempotent guard)
       const existingProject = await tx.pengabdianProjects.findUnique({
         where: { proposal_id: proposalId },
       });
 
       if (!existingProject) {
-        // 4a. Buat record PengabdianProject (lengkap dengan project_code)
+        // 4a. Buat record PengabdianProject (lengkap dengan project_code + anggaran disetujui)
         const newProject = await tx.pengabdianProjects.create({
           data: {
             proposal_id: proposalId,
             title: proposal.title,
             status: PengabdianStatus.PENDING,
             project_code: buildProjectCode(proposalId),
+            ...approveFunding,
           },
         });
 
@@ -1209,6 +1220,16 @@ export const updateProposalStatus = async (
             },
           ],
         });
+      } else if (
+        existingProject.disbursement_status ===
+        StatusPencairanDana.MENUNGGU_PERSETUJUAN
+      ) {
+        // 4c. Proyek sudah ada tapi anggarannya belum disetujui (data lama /
+        //     ACC ulang) — langsung setujui agar bisa segera dicairkan keuangan
+        await tx.pengabdianProjects.update({
+          where: { id: existingProject.id },
+          data: approveFunding,
+        });
       }
     }
 
@@ -1216,7 +1237,7 @@ export const updateProposalStatus = async (
   });
 
   return {
-    message: `Status proposal berhasil diubah dari ${currentStatus} ke ${newStatus}.${newStatus === ProposalStatus.ACCEPTED ? " Proyek pengabdian dan milestone default telah dibuat secara otomatis." : ""}`,
+    message: `Status proposal berhasil diubah dari ${currentStatus} ke ${newStatus}.${newStatus === ProposalStatus.ACCEPTED ? " Proyek pengabdian dan milestone default telah dibuat secara otomatis, anggaran langsung disetujui dan siap dicairkan oleh Keuangan." : ""}`,
     data: result,
   };
 };

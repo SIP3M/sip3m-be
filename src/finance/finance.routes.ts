@@ -4,7 +4,6 @@ import { requirePermission } from "../auth/middleware/permission.middleware";
 import { validate } from "../common/middleware/validate";
 import { PERMISSIONS } from "../auth/permission";
 import {
-  approveProjectFundingController,
   disburseProjectController,
   exportFinanceExcelController,
   getFinanceProjectDetailController,
@@ -42,14 +41,6 @@ router.get(
   authMiddleware,
   requirePermission(PERMISSIONS.KEUANGAN_LIHAT),
   getFinanceProjectDetailController,
-);
-
-// KETUA_LPPM: setujui anggaran proyek sebelum pencairan dapat diinput.
-router.patch(
-  "/finances/projects/:id/approve",
-  authMiddleware,
-  requirePermission(PERMISSIONS.KEUANGAN_SETUJUI),
-  approveProjectFundingController,
 );
 
 // KEUANGAN: input/edit nominal dana cair + catatan + bukti transfer (opsional).

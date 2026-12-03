@@ -240,46 +240,6 @@ export const getFinanceProjectDetail = async (projectId: number) => {
   };
 };
 
-export const approveProjectFunding = async (
-  projectId: number,
-  userId: number,
-) => {
-  const project = await prisma.pengabdianProjects.findUnique({
-    where: { id: projectId },
-    select: { id: true, disbursement_status: true },
-  });
-
-  if (!project) {
-    throw new HttpError("Proyek pengabdian tidak ditemukan.", 404);
-  }
-
-  if (project.disbursement_status === StatusPencairanDana.DISETUJUI) {
-    throw new HttpError("Anggaran proyek ini sudah disetujui.", 400);
-  }
-
-  if (project.disbursement_status === StatusPencairanDana.TERCAIRKAN) {
-    throw new HttpError(
-      "Dana proyek ini sudah dicairkan, persetujuan anggaran tidak dapat diubah.",
-      400,
-    );
-  }
-
-  const updated = await prisma.pengabdianProjects.update({
-    where: { id: projectId },
-    data: {
-      disbursement_status: StatusPencairanDana.DISETUJUI,
-      disbursement_approved_at: new Date(),
-      disbursement_approved_by: userId,
-    },
-    select: financeProjectSelect,
-  });
-
-  return {
-    message: "Anggaran proyek berhasil disetujui.",
-    data: toListItem(updated),
-  };
-};
-
 type UploadedProof = { path: string; url: string };
 
 const uploadTransferProof = async (

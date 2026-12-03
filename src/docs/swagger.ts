@@ -4033,7 +4033,7 @@ Endpoint untuk mengubah status proposal oleh Admin atau Reviewer.
 **Catatan:**
 - Keputusan admin (KETUA_LPPM/STAFF_LPPM) **tidak** mencatat riwayat review di tabel \`ProposalReviews\` — riwayat review hanya berisi catatan reviewer asli.
 - Notifikasi otomatis akan dikirim ke lead researcher.
-- **Otomatisasi ACCEPTED:** Jika status diubah menjadi \`ACCEPTED\`, sistem akan otomatis membuat record di tabel \`PengabdianProjects\` (status: \`PENDING\`, disbursement: \`MENUNGGU_PERSETUJUAN\`) dan membuat 4 tahapan milestone default (\`Penandatanganan Kontrak\`, \`Laporan Kemajuan 1 & 2\`, \`Laporan Akhir\`).
+- **Otomatisasi ACCEPTED:** Jika status diubah menjadi \`ACCEPTED\`, sistem akan otomatis membuat record di tabel \`PengabdianProjects\` (status: \`PENDING\`, disbursement: \`DISETUJUI\` — anggaran langsung disetujui dan dilempar ke Keuangan untuk pencairan, tanpa tahap persetujuan kedua) dan membuat 4 tahapan milestone default (\`Penandatanganan Kontrak\`, \`Laporan Kemajuan 1 & 2\`, \`Laporan Akhir\`).
 - Field \`notes\` bersifat opsional, maks 500 karakter.
           `,
           security: [{ bearerAuth: [] }],
@@ -6990,7 +6990,10 @@ Mengambil daftar proyek pengabdian beserta data keuangan dan relasi proposal/pen
 Mencairkan dana proyek pengabdian.
 
 **Role akses:**
-- KETUA_LPPM
+- KEUANGAN (\`keuangan.cairkan\`)
+
+**Prasyarat:**
+- \`disbursement_status\` harus \`DISETUJUI\` — otomatis terjadi saat proposal di-ACC Ketua LPPM (\`ACCEPTED\`).
 
 **Aksi yang dilakukan:**
 - set \`disbursement_status\` menjadi \`TERCAIRKAN\`
