@@ -89,7 +89,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 |---|---|---|---|---|---|
 | **1** | Pengajuan & Submit | L1 Dosen | `DRAFT` | `SUBMITTED` | `PATCH /proposals/:id/submit` |
 | **2** | Verifikasi Administrasi | L2 Reviewer Administrasi | `SUBMITTED` / `ADMIN_REVISION` | `ADMIN_VERIFIED` / `UNDER_REVIEW` *(langsung bila reviewer sudah terplot)* / `ADMIN_REVISION` / `REJECTED` | `POST /proposals/:id/admin-verification` |
-| **3** | Plotting Reviewer | L3 Staff LPPM | `ADMIN_VERIFIED` | `UNDER_REVIEW` | `POST /proposals/:id/reviewer` atau `POST /proposals/bulk-assign-reviewers` |
+| **3** | Plotting Reviewer | L3 Staff LPPM | `ADMIN_VERIFIED` *(atau `SUBMITTED`/`ADMIN_REVISION` — plot lebih awal, status tetap hingga lolos verifikasi)* | `UNDER_REVIEW` *(hanya bila saat plot status sudah `ADMIN_VERIFIED`)* | `POST /proposals/:id/reviewer` atau `POST /proposals/bulk-assign-reviewers` |
 | **4** | Review Ilmiah | L4 Reviewer | `UNDER_REVIEW` | `REVIEW_DONE` / `REVISION` / `REJECTED` | `PUT /proposals/:id/evaluate` |
 | **5** | Keputusan Akhir | L5 Ketua LPPM | `REVIEW_DONE` | `ACCEPTED` / `REJECTED` | `PATCH /proposals/:id/status` |
 | **6** | Pencairan Dana | L6 (handoff otomatis dari L5) | `disbursement: DISETUJUI` *(otomatis saat ACC)* | `TERCAIRKAN` | `PATCH /finances/projects/:id/disburse` |
@@ -126,7 +126,7 @@ flowchart TB
 
     P1 --> P2 --> V1 --> V2
     V2 -- "LOLOS · belum terplot" --> T1
-    V2 -- "LOLOS · sudah terplot<br/>(relasi reviewer lama — siklus revisi)" --> R1
+    V2 -- "LOLOS · sudah terplot<br/>(plot lebih awal / siklus revisi)" --> R1
     T1 --> R1
     R1 -- "APPROVED" --> K1
     K1 -- "ACCEPTED" --> S1
@@ -228,7 +228,7 @@ Format setiap langkah: **ID · Aktor · Aksi · Prasyarat · Percabangan · Hand
 
   | Cabang | `keputusan` | Status berikutnya | Notifikasi ke Dosen | Handoff |
   |---|---|---|---|---|
-  | **A** | `LOLOS` | **`ADMIN_VERIFIED`** — **atau langsung `UNDER_REVIEW`** bila reviewer **sudah terplot** (relasi lama, mis. siklus revisi — lihat §4.2): status ditetapkan otomatis dalam transaksi yang sama | "Proposal Lolos Verifikasi Administrasi" | belum terplot ➡ **Lane L3 (Staff LPPM)**; sudah terplot ➡ **langsung Lane L4 (Reviewer)** |
+  | **A** | `LOLOS` | **`ADMIN_VERIFIED`** — **atau langsung `UNDER_REVIEW`** bila reviewer **sudah terplot** (plot lebih awal / siklus revisi — lihat §4.2): status ditetapkan otomatis dalam transaksi yang sama | "Proposal Lolos Verifikasi Administrasi" | belum terplot ➡ **Lane L3 (Staff LPPM)**; sudah terplot ➡ **langsung Lane L4 (Reviewer)** |
   | **B** | `REVISI` | **`ADMIN_REVISION`** | "Revisi Administrasi" + catatan | ⬅ **kembali ke Lane L1 (`P-02` → `P-04`)** |
   | **C** | `TOLAK` | **`REJECTED`** | "Proposal Ditolak (Administrasi)" + alasan | ⛔ **terminal** |
 
@@ -236,7 +236,9 @@ Format setiap langkah: **ID · Aktor · Aksi · Prasyarat · Percabangan · Hand
 
 ### TAHAP 3 — Plotting Reviewer (Lane L3 · Staff LPPM)
 
-**Prasyarat umum tahap ini:** status = **`ADMIN_VERIFIED`**. Selain itu → `409`.
+**Prasyarat umum tahap ini:** status ∈ {**`SUBMITTED`**, **`ADMIN_REVISION`**, **`ADMIN_VERIFIED`**} — boleh plot **lebih awal** (*plotting terpadu*: beriringan dengan Tahap 2). Selain itu → `409`.
+
+**Gate berurutan (wajib digambar):** status → **`UNDER_REVIEW` hanya bila saat plot status sudah `ADMIN_VERIFIED`**. Bila masih `SUBMITTED`/`ADMIN_REVISION`: relasi reviewer **tersimpan dulu**, **status tetap**, notifikasi dosen *"sedang ditinjau"* **belum** dikirim — nanti `V-04 LOLOS` mendorong `UNDER_REVIEW` otomatis karena reviewer sudah terplot (lihat `V-04` cabang A).
 
 #### `T-01` — Lihat kandidat reviewer
 - **Aktor:** Staff LPPM
@@ -261,12 +263,14 @@ flowchart LR
 - **Aksi:** `POST /proposals/:id/reviewer` dengan `reviewerId`.
 - **Percabangan (decision) — urutan pemeriksaan:**
   1. **Sudah terplot?** **Ya** → `409` *"Proposal sudah terplot reviewer — gunakan ubah penugasan (PUT ...)"* → arahkan ke `T-05`. *(Pemeriksaan ini didahulukan sebelum cek status.)*
-  2. Status ≠ `ADMIN_VERIFIED`? → `409` *"Plotting reviewer hanya bisa dilakukan setelah proposal lolos verifikasi administrasi"*.
+  2. Status ∉ {`SUBMITTED`, `ADMIN_REVISION`, `ADMIN_VERIFIED`}? → `409` *"Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: …"*
   3. Reviewer tidak ditemukan / tidak aktif / bukan role `REVIEWER`/`REVIEWER_EKSTERNAL`? → `404`.
   4. Reviewer = ketua peneliti? → `409` konflik kepentingan.
   5. Reviewer tercatat sebagai anggota tim? → `409` konflik kepentingan.
-  6. **Semua lolos** → relasi reviewer dibuat (guard ulang di dalam transaksi agar tidak plot ganda), status → **`UNDER_REVIEW`**, **2 notifikasi** (ke reviewer: *"Admin LPPM menugaskan Anda..."*; ke dosen: *"Proposal Anda sedang ditinjau"*).
-- **Handoff → Lane L4 (Reviewer)** ⬆
+  6. **Semua lolos** → relasi reviewer dibuat (guard ulang di dalam transaksi agar tidak plot ganda), lalu:
+     - status `ADMIN_VERIFIED` → status → **`UNDER_REVIEW`** + **2 notifikasi** (ke reviewer: *"Admin LPPM menugaskan Anda..."*; ke dosen: *"Proposal Anda sedang ditinjau"*).
+     - status `SUBMITTED`/`ADMIN_REVISION` → **status tetap** (plot tersimpan menunggu lolos verifikasi) + **1 notifikasi** hanya ke reviewer (notifikasi dosen menyusul saat `V-04 LOLOS` mendorong `UNDER_REVIEW`).
+- **Handoff:** status jadi `UNDER_REVIEW` → **Lane L4 (Reviewer)** ⬆; bila status tetap (plot lebih awal) → kembali menunggu **Tahap 2** — `V-04 LOLOS` akan langsung mendorong ke L4.
 
 ##### Cabang `T-04` — Plot massal / otomatis
 - **Aktor:** Staff LPPM
@@ -279,9 +283,9 @@ flowchart LR
 - **Percabangan (decision) per proposal:**
   - **Sudah terplot** → **SKIP**, dicatat ke daftar `failed` dengan alasan *"sudah terplot"* (lihat bagian 4.5).
   - ReviewerId tidak valid / konflik / tidak ada kandidat → **SKIP** ke `failed`.
-  - **Sukses** → relasi dibuat, status → **`UNDER_REVIEW`**, 2 notifikasi (ke reviewer: *"Sistem menugaskan Anda..."*).
+  - **Sukses** → relasi dibuat; status → **`UNDER_REVIEW`** + **2 notifikasi** (ke reviewer: *"Sistem menugaskan Anda..."*; ke dosen: *"Proposal Anda sedang ditinjau"*) **hanya bila status sudah `ADMIN_VERIFIED`** — bila masih `SUBMITTED`/`ADMIN_REVISION`, **status tetap**, notifikasi hanya ke reviewer.
   - Setelah loop selesai → respons melaporkan `success[]` dan `failed[]`.
-- **Handoff → Lane L4 (Reviewer)** ⬆ *(hanya untuk proposal sukses)*
+- **Handoff → Lane L4 (Reviewer)** ⬆ *(hanya untuk proposal sukses yang statusnya jadi `UNDER_REVIEW`; yang statusnya tetap — plot lebih awal — tetap menunggu **Tahap 2**)*
 
 ##### Cabang `T-05` — Reassign (ganti reviewer pada proposal **sudah** terplot)
 - **Aktor:** Staff LPPM (juga Ketua LPPM, karena memegang `proposal.plotting`)
@@ -295,7 +299,7 @@ flowchart LR
 - **Efek khusus (wajib digambar):**
   - **Status proposal TIDAK berubah** — tetap apa adanya.
   - **TIDAK ada notifikasi in-app** (keputusan produk: notifikasi hanya untuk penugasan awal).
-- **Handoff:** **tidak ada handoff status** — bila status masih `ADMIN_VERIFIED`, tetap menunggu transisi ke `UNDER_REVIEW`.
+- **Handoff:** **tidak ada handoff status** — status tetap apa adanya. Bila belum `UNDER_REVIEW` (mis. plot lebih awal saat `SUBMITTED`/`ADMIN_REVISION`), proposal tetap menunggu `V-04 LOLOS` mendorong transisi.
 
 ---
 
@@ -469,6 +473,7 @@ Ada **3 jalur (panah) menuju `REJECTED`** — keluar dari **3 titik keputusan** 
 | Kondisi | Endpoint yang benar | Efek status | Notifikasi |
 |---|---|---|---|
 | Belum terplot + status `ADMIN_VERIFIED` | `POST /proposals/:id/reviewer` | → `UNDER_REVIEW` | ✅ 2 notifikasi |
+| Belum terplot + status `SUBMITTED`/`ADMIN_REVISION` *(plot lebih awal)* | `POST /proposals/:id/reviewer` | **tidak berubah** — plot tersimpan; `V-04 LOLOS` nanti mendorong `UNDER_REVIEW` | ✅ 1 notifikasi (reviewer saja) |
 | Sudah terplot (status apa pun) | `PUT /proposals/:id/reviewer` | **tidak berubah** | ❌ tanpa notifikasi |
 | Sudah terplot, kirim POST | `POST` → **409** *"gunakan PUT"* | — | — |
 | Belum terplot, kirim PUT | `PUT` → **409** *"gunakan POST"* | — | — |
@@ -542,6 +547,8 @@ Ada **3 jalur (panah) menuju `REJECTED`** — keluar dari **3 titik keputusan** 
 | — | `REJECTED` | — | — | **terminal** |
 | — | `REVISION_PENDING` | *(tidak pernah ditulis)* | — | **status mati** — lihat 4.8 |
 
+> **Catatan:** plot lebih awal (`SUBMITTED`/`ADMIN_REVISION`) **bukan transisi status** — status tetap hingga `V-04 LOLOS` mendorong `UNDER_REVIEW` otomatis (baris #5/#8 & TAHAP 3). Baris #12/#13 berlaku untuk plot saat status sudah `ADMIN_VERIFIED`.
+
 ### 5.2 StatusPencairanDana (pada `PengabdianProjects`)
 
 | # | Status Awal | Aksi / Trigger | Aktor | Status Berikutnya |
@@ -613,6 +620,7 @@ Sebelum menganggap diagram selesai, pastikan:
 - [ ] Ada **tepat 7 lane** (atau 6 + aksi Sistem digabung, dengan asumsi dicatat).
 - [ ] Semua tahap muncul berurutan: **Pengajuan → Verifikasi Administrasi → Plotting → Review → Keputusan Akhir → Pencairan**.
 - [ ] Setiap langkah `V-04`, `R-04`, `K-02`, `F-02` punya **semua cabang** (3/3/2/4 cabang) — termasuk **sub-cabang `V-04` A**: `LOLOS` + sudah terplot → langsung L4, belum terplot → L3.
+- [ ] **Plot lebih awal** digambar: Tahap 3 boleh berjalan saat Tahap 2 (`SUBMITTED`/`ADMIN_REVISION`) — gate berurutan: status → `UNDER_REVIEW` hanya setelah lolos verifikasi; plot awal = relasi tersimpan + notifikasi reviewer saja.
 - [ ] Loop **revisi administrasi** (bagian 4.1) dan **revisi ilmiah** (bagian 4.2) keduanya digambar.
 - [ ] **3 panah `REJECTED`** (dari `V-04`, `R-04`, `K-02`) ditampilkan sebagai terminal — catatan: `TOLAK` administrasi mencakup 2 status asal (`SUBMITTED` & `ADMIN_REVISION`), tetap 1 panah dari `V-04`.
 - [ ] **Tarik kembali** (`ADMIN_VERIFIED → SUBMITTED`, Ketua LPPM) digambar.
