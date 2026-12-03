@@ -22,7 +22,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 | `T-xx` | 3 · Plotting Reviewer | Staff LPPM |
 | `R-xx` | 4 · Review Ilmiah | Reviewer |
 | `K-xx` | 5 · Keputusan Akhir | Ketua LPPM |
-| `F-xx` | 6 · Pencairan Dana | Keuangan |
+| `F-xx` | 6 · Pencairan Dana | Keuangan *(kecuali `F-03`: Sistem/L7)* |
 | `S-xx` | Aksi latar (Sistem) | Sistem |
 
 ### Konvensi simpul (node)
@@ -74,7 +74,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 
 - **`STAFF_LPPM` memegang permission `proposal.status`, tetapi daftar transisinya KOSONG** (`ROLE_STATUS_TRANSITIONS.STAFF_LPPM = {}`). Artinya Staff LPPM **tidak bisa** mengubah status lewat endpoint umum — perubahan status hanya terjadi lewat aksi khusus (submit, verifikasi, plotting, evaluate, keputusan akhir). **Jangan menggambar Staff LPPM sebagai aktor perubahan status.**
 - **`REVIEWER_ADMINISTRASI` tidak punya `proposal.plotting`** — dia tidak boleh muncul di tahap 3.
-- **Tidak ada lagi tahap "Setujui Anggaran" terpisah** — persetujuan anggaran terjadi **otomatis saat Ketua LPPM meng-ACC proposal** (`ACCEPTED`, langkah `K-03`). Permission `keuangan.setujui` sudah **dihapus** dari katalog izin; role `KEUANGAN` langsung menerima proyek berstatus `DISETUJUI` (siap dicairkan).
+- **Tidak ada lagi tahap "Setujui Anggaran" terpisah** — persetujuan anggaran terjadi **otomatis saat Ketua LPPM meng-ACC proposal** (`ACCEPTED`, langkah `K-02` yang memicu `S-01`; `K-03` hanya rujukan, bukan node terpisah). Permission `keuangan.setujui` sudah **dihapus** dari katalog izin; role `KEUANGAN` langsung menerima proyek berstatus `DISETUJUI` (siap dicairkan).
 - **`DOSEN` tidak punya `proposal.status`** — Dosen hanya bisa `submit` (endpoint khusus) dan mengedit/hapus draft.
 - **Ketua LPPM adalah satu-satunya yang bisa `revoke` (tarik kembali) verifikasi administrasi** — dijaga `requireRole([KETUA_LPPM])`.
 - Reviewer internal dan eksternal **memiliki perilaku transisi yang identik** — boleh digambar sebagai **satu lane** dengan dua label role.
@@ -88,7 +88,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 | Tahap | Nama | Lane dominan | Status masuk | Status keluar | Kunci keluar |
 |---|---|---|---|---|---|
 | **1** | Pengajuan & Submit | L1 Dosen | `DRAFT` | `SUBMITTED` | `PATCH /proposals/:id/submit` |
-| **2** | Verifikasi Administrasi | L2 Reviewer Administrasi | `SUBMITTED` / `ADMIN_REVISION` | `ADMIN_VERIFIED` / `ADMIN_REVISION` / `REJECTED` | `POST /proposals/:id/admin-verification` |
+| **2** | Verifikasi Administrasi | L2 Reviewer Administrasi | `SUBMITTED` / `ADMIN_REVISION` | `ADMIN_VERIFIED` / `UNDER_REVIEW` *(langsung bila reviewer sudah terplot)* / `ADMIN_REVISION` / `REJECTED` | `POST /proposals/:id/admin-verification` |
 | **3** | Plotting Reviewer | L3 Staff LPPM | `ADMIN_VERIFIED` | `UNDER_REVIEW` | `POST /proposals/:id/reviewer` atau `POST /proposals/bulk-assign-reviewers` |
 | **4** | Review Ilmiah | L4 Reviewer | `UNDER_REVIEW` | `REVIEW_DONE` / `REVISION` / `REJECTED` | `PUT /proposals/:id/evaluate` |
 | **5** | Keputusan Akhir | L5 Ketua LPPM | `REVIEW_DONE` | `ACCEPTED` / `REJECTED` | `PATCH /proposals/:id/status` |
@@ -101,6 +101,7 @@ flowchart TB
     subgraph L1["L1 · Dosen"]
         P1["Buat & lengkapi proposal<br/>P-01 → P-03"]
         P2["Submit<br/>P-04"]
+        D1["Menerima dana<br/>(cabang akhir)"]
     end
     subgraph L2["L2 · Reviewer Administrasi"]
         V1["Klaim antrean<br/>V-01"]
@@ -113,18 +114,27 @@ flowchart TB
         R1{"Penilaian & rekomendasi<br/>R-01 → R-04"}
     end
     subgraph L5["L5 · Ketua LPPM"]
-        K1{"Keputusan akhir<br/>K-01 → K-03"}
+        K1{"Keputusan akhir<br/>K-01 → K-02"}
+    end
+    subgraph L7["L7 · Sistem (aksi latar)"]
+        S1["S-01 Auto-buat proyek<br/>+ anggaran DISETUJUI<br/>(rujukan K-03)"]
+        F3["F-03 Ringkasan dana_terserap<br/>+ notifikasi S-02"]
     end
     subgraph L6["L6 · Keuangan"]
-        F1{"Input pencairan<br/>F-01 → F-03"}
+        F1{"Input pencairan<br/>F-01 → F-02"}
     end
 
     P1 --> P2 --> V1 --> V2
-    V2 -- "LOLOS" --> T1
+    V2 -- "LOLOS · belum terplot" --> T1
+    V2 -- "LOLOS · sudah terplot<br/>(relasi reviewer lama — siklus revisi)" --> R1
     T1 --> R1
     R1 -- "APPROVED" --> K1
-    K1 -- "ACCEPTED<br/>(anggaran DISETUJUI)" --> F1
-    F1 -- "TERCAIRKAN" --> END1(["Selesai"])
+    K1 -- "ACCEPTED" --> S1
+    S1 -- "proyek siap dicairkan" --> F1
+    F1 -- "TERCAIRKAN" --> F3
+    F1 -- "TERCAIRKAN" --> D1
+    F3 --> END1(["Selesai"])
+    D1 --> END1
 ```
 
 > **Catatan untuk AI:** diagram di atas hanyalah kerangka. Diagram final wajib memakai penomoran langkah `P/V/T/R/K/F/S-xx` dari bagian 3 dan seluruh percabangan dari bagian 3–4.
@@ -218,7 +228,7 @@ Format setiap langkah: **ID · Aktor · Aksi · Prasyarat · Percabangan · Hand
 
   | Cabang | `keputusan` | Status berikutnya | Notifikasi ke Dosen | Handoff |
   |---|---|---|---|---|
-  | **A** | `LOLOS` | **`ADMIN_VERIFIED`** | "Proposal Lolos Verifikasi Administrasi" | ➡ **Lane L3 (Staff LPPM)** |
+  | **A** | `LOLOS` | **`ADMIN_VERIFIED`** — **atau langsung `UNDER_REVIEW`** bila reviewer **sudah terplot** (relasi lama, mis. siklus revisi — lihat §4.2): status ditetapkan otomatis dalam transaksi yang sama | "Proposal Lolos Verifikasi Administrasi" | belum terplot ➡ **Lane L3 (Staff LPPM)**; sudah terplot ➡ **langsung Lane L4 (Reviewer)** |
   | **B** | `REVISI` | **`ADMIN_REVISION`** | "Revisi Administrasi" + catatan | ⬅ **kembali ke Lane L1 (`P-02` → `P-04`)** |
   | **C** | `TOLAK` | **`REJECTED`** | "Proposal Ditolak (Administrasi)" + alasan | ⛔ **terminal** |
 
@@ -343,15 +353,14 @@ flowchart LR
 
   | Cabang | `status` baru | Efek samping (Sistem `S-01`) | Handoff |
   |---|---|---|---|
-  | **A** | **`ACCEPTED`** | Notifikasi ke dosen + **auto-buat `PengabdianProject`** dengan anggaran langsung **`DISETUJUI`** | ➡ **Lane L5 (`K-03`) → Lane L6** |
+  | **A** | **`ACCEPTED`** | Notifikasi ke dosen + **auto-buat `PengabdianProject`** dengan anggaran langsung **`DISETUJUI`** | ➡ **`S-01` (Lane L7) → Lane L6** |
   | **B** | **`REJECTED`** | Notifikasi "Proposal Ditolak" | ⛔ **terminal** |
 
-#### `K-03` — Anggaran disetujui otomatis (satu kali approve)
-- **Aktor:** Sistem *(di dalam aksi `K-02` Ketua LPPM)* — **bukan** aksi terpisah.
-- **Aksi:** dalam transaksi `PATCH /proposals/:id/status` yang sama, saat status → `ACCEPTED`: proyek dibuat dengan `disbursement_status = DISETUJUI` + `disbursement_approved_at/by`. Bila proyek sudah ada dan masih `MENUNGGU_PERSETUJUAN` (data lama / ACC ulang), ikut di-set `DISETUJUI`.
-- **Prasyarat:** proyek pengabdian (dibuat otomatis oleh `S-01`).
-- **Percabangan (decision):** — (linear, otomatis). **Tidak ada endpoint approve terpisah** — `PATCH /finances/projects/:id/approve` **dihapus**, sehingga tidak ada persetujuan ganda.
-- **Handoff ➡ Lane L6 (Keuangan)** — proyek langsung siap dicairkan.
+#### `K-03` — Anggaran disetujui otomatis *(rujukan — jangan digambar sebagai node terpisah)*
+- **Bukan langkah/aktor terpisah** — ini **efek otomatis dari `K-02`** yang dieksekusi Sistem di dalam transaksi `PATCH /proposals/:id/status` yang sama. Aksi teknisnya tercatat lengkap di **`S-01` (Lane L7)**.
+- **Isi efek:** saat status → `ACCEPTED`, proyek dibuat dengan `disbursement_status = DISETUJUI` + `disbursement_approved_at/by`; bila proyek sudah ada dan masih `MENUNGGU_PERSETUJUAN` (data lama / ACC ulang), ikut di-set `DISETUJUI`.
+- **Tidak ada endpoint approve terpisah** — `PATCH /finances/projects/:id/approve` **dihapus**, sehingga tidak ada persetujuan ganda.
+- **Untuk diagram:** gambar panah `K-02 --ACCEPTED--> S-01 (L7) --> F-01 (L6)` — **jangan buat simpul `K-03` sendiri** di lane L5.
 
 ---
 
@@ -372,12 +381,14 @@ flowchart LR
   3. `realized_amount` > `funding_request_amount`? → `400` *"realized_amount melebihi funding_request_amount."*
   4. **Semua lolos** → status pencairan → **`TERCAIRKAN`**, `realized_amount`, `disbursed_at/by` terisi.
 - **Notifikasi (`S-02`):** ke dosen **hanya pada pencairan pertama** — bukan saat edit nominal ulang.
-- **Handoff ➡ Lane L1 (Dosen — penerima dana, akhir alur)** dan **`F-03`**.
+- **Handoff ➡ bercabang (dua arah, keduanya bermuara ke simpul "Selesai" netral di luar lane):**
+  - ➡ **`F-03` (Lane L7 — Sistem):** tercatat di ringkasan keuangan + notifikasi `S-02`.
+  - ➡ **Lane L1 (Dosen):** menerima dana.
 
-#### `F-03` — Selesai
-- **Aktor:** Sistem
-- **Aksi:** proyek berstatus pencairan `TERCAIRKAN` tercatat dalam ringkasan keuangan (`dana_terserap`).
-- **Percabangan:** **terminal — akhir alur end-to-end.**
+#### `F-03` — Catat ringkasan & notifikasi  ⭐
+- **Aktor:** Sistem — **digambar di lane L7 (Sistem)**, bukan L6, meski dikelompokkan dalam Tahap 6.
+- **Aksi:** proyek `TERCAIRKAN` tercatat dalam ringkasan keuangan (`dana_terserap` via `GET /finances/summary`); notifikasi `S-02` ke dosen dikirim pada pencairan pertama.
+- **Percabangan:** menerima cabang `TERCAIRKAN` dari `F-02`, lalu **→ simpul "Selesai" netral** — akhir alur end-to-end, bersama cabang `F-02 → L1 (Dosen)`.
 
 ---
 
@@ -417,32 +428,30 @@ flowchart LR
     R4["R-04 REVISION_MINOR/MAJOR"] --> REV["Status REVISION"]
     REV --> P2["P-02 → P-04<br/>Edit & Resubmit"]
     P2 --> V["V-01 → V-04<br/>Verifikasi Administrasi"]
-    V -- "LOLOS" --> AV["Status ADMIN_VERIFIED"]
-    AV --> GAP{"Terplot reviewer?"}
-    GAP -- "Ya (relasi lama masih ada)" --> BACK["Kembali ke UNDER_REVIEW<br/>lihat catatan di bawah"]
-    GAP -- "Tidak" --> T3["T-03 Plot manual"]
-    BACK --> R2["R-02 → R-04 Review ulang"]
+    V -- "LOLOS (relasi reviewer lama masih ada)" --> UR["UNDER_REVIEW<br/>otomatis — tanpa plot ulang,<br/>tanpa PATCH status"]
+    UR --> R2["R-02 → R-04 Review ulang<br/>(upsert baris lama)"]
 ```
 
 **Fakta yang wajib digambar / dicatat:**
 
 1. Keputusan `REVISION_*` **tidak menghapus** baris penugasan reviewer (`proposalReviewers`). Relasi tetap ada sepanjang siklus.
-2. Setelah resubmit + lolos verifikasi, status kembali `ADMIN_VERIFIED`, tetapi **proposal sudah terplot**:
+2. **Jalur utama (perilaku kode):** saat `V-04` memilih **`LOLOS`** dan reviewer **sudah terplot**, `submitAdminVerification` menyetel status **otomatis `UNDER_REVIEW` dalam transaksi yang sama** — tanpa plot ulang (`T-03`/`T-04`), tanpa `PATCH /proposals/:id/status`. Artinya setelah resubmit + lolos, proposal **tidak pernah berhenti di `ADMIN_VERIFIED`** pada siklus revisi normal (relasi lama dipakai ulang).
+3. **Bila status tetap berhenti di `ADMIN_VERIFIED`** (kasus jarang — mis. proposal belum terplot saat `LOLOS`, lalu diplot setelahnya), perilaku plotting:
    - `T-03` (POST) → `409` *"sudah terplot"* → diarahkan ke `T-05`.
    - `T-04` (bulk) → **di-skip** dan masuk `failed`.
    - `T-05` (PUT reassign) **bisa jalan, tetapi tidak mengubah status**.
-3. Untuk kembali bisa dinilai, status harus kembali ke `UNDER_REVIEW`. Jalur yang tersedia di kode: **`PATCH /proposals/:id/status` dengan role `REVIEWER`/`REVIEWER_EKSTERNAL`** yang mengizinkan transisi `ADMIN_VERIFIED → UNDER_REVIEW` (lihat tabel 5.3). Setelah itu reviewer menilai ulang — baris review lama di-**update** (upsert), bukan ditambah.
-4. **Rekomendasi untuk diagram:** gambar loop ini sebagai satu blok pengulangan bernama **"Siklus Revisi Ilmiah"** dengan panah kembali ke Tahap 1, dan beri catatan tepi *"relasi reviewer bertahan; status dikembalikan ke UNDER_REVIEW"*.
+4. **Alternatif/fallback:** transisi `ADMIN_VERIFIED → UNDER_REVIEW` via **`PATCH /proposals/:id/status`** oleh `REVIEWER`/`REVIEWER_EKSTERNAL` (tabel 5.3) tetap valid, tapi pada alur normal siklus revisi **tidak diperlukan** — jalur otomatis poin 2 sudah menanganinya. Setelah `UNDER_REVIEW`, reviewer menilai ulang — baris review lama di-**update** (upsert), bukan ditambah.
+5. **Rekomendasi untuk diagram:** gambar loop ini sebagai satu blok pengulangan bernama **"Siklus Revisi Ilmiah"** dengan panah kembali ke Tahap 1, dan beri catatan tepi *"relasi reviewer bertahan; status kembali `UNDER_REVIEW` otomatis saat lolos verifikasi"*.
 
 ### 4.3 Penolakan (terminal)
 
-Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar):
+Ada **3 jalur (panah) menuju `REJECTED`** — keluar dari **3 titik keputusan** (`V-04`, `R-04`, `K-02`) — dan semuanya berakhir (tidak ada transisi keluar):
 
-| # | Sumber | Aktor | Status sebelumnya |
+| # | Sumber (panah) | Aktor | Status sebelumnya |
 |---|---|---|---|
-| 1 | Verifikasi administrasi `TOLAK` | Reviewer Administrasi | `SUBMITTED` / `ADMIN_REVISION` |
-| 2 | Review `REJECTED` | Reviewer | `UNDER_REVIEW` |
-| 3 | Keputusan akhir `REJECTED` | Ketua LPPM | `REVIEW_DONE` |
+| 1 | `V-04` Verifikasi administrasi `TOLAK` | Reviewer Administrasi | `SUBMITTED` / `ADMIN_REVISION` — **2 transisi** di Tabel 5.1 (baris #7 & #10), tetapi **1 panah** dari node `V-04` |
+| 2 | `R-04` Review `REJECTED` | Reviewer | `UNDER_REVIEW` |
+| 3 | `K-02` Keputusan akhir `REJECTED` | Ketua LPPM | `REVIEW_DONE` |
 
 > `REJECTED` bersifat **terminal** — tidak ada endpoint yang mengeluarkannya. Bila diagram Anda menampilkan "kirim ulang setelah ditolak", itu **salah**.
 
@@ -512,10 +521,10 @@ Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar)
 | 2 | `DRAFT` | Submit (`PATCH /:id/submit`) | Dosen | `SUBMITTED` |
 | 3 | `REVISION` | Submit ulang setelah revisi ilmiah | Dosen | `SUBMITTED` |
 | 4 | `ADMIN_REVISION` | Submit ulang setelah revisi administrasi | Dosen | `SUBMITTED` |
-| 5 | `SUBMITTED` | Verifikasi administrasi `LOLOS` | Reviewer Administrasi | `ADMIN_VERIFIED` |
+| 5 | `SUBMITTED` | Verifikasi administrasi `LOLOS` | Reviewer Administrasi | `ADMIN_VERIFIED` — atau **`UNDER_REVIEW`** (langsung, bila reviewer sudah terplot — lihat §4.2) |
 | 6 | `SUBMITTED` | Verifikasi administrasi `REVISI` | Reviewer Administrasi | `ADMIN_REVISION` |
 | 7 | `SUBMITTED` | Verifikasi administrasi `TOLAK` | Reviewer Administrasi | `REJECTED` |
-| 8 | `ADMIN_REVISION` | Verifikasi administrasi `LOLOS` | Reviewer Administrasi | `ADMIN_VERIFIED` |
+| 8 | `ADMIN_REVISION` | Verifikasi administrasi `LOLOS` | Reviewer Administrasi | `ADMIN_VERIFIED` — atau **`UNDER_REVIEW`** (langsung, bila reviewer sudah terplot — lihat §4.2) |
 | 9 | `ADMIN_REVISION` | Verifikasi administrasi `REVISI` | Reviewer Administrasi | `ADMIN_REVISION` *(loop)* |
 | 10 | `ADMIN_REVISION` | Verifikasi administrasi `TOLAK` | Reviewer Administrasi | `REJECTED` |
 | 11 | `ADMIN_VERIFIED` | Tarik kembali (`POST .../revoke`) | **Ketua LPPM** | `SUBMITTED` |
@@ -537,7 +546,7 @@ Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar)
 
 | # | Status Awal | Aksi / Trigger | Aktor | Status Berikutnya |
 |---|---|---|---|---|
-| 1 | — (awal) | Proyek otomatis dibuat saat proposal `ACCEPTED` **+ anggaran langsung disetujui** (`K-02`/`K-03`) | Sistem *(aksi Ketua LPPM)* | `DISETUJUI` |
+| 1 | — (awal) | Proyek otomatis dibuat saat proposal `ACCEPTED` **+ anggaran langsung disetujui** (`K-02` → `S-01`; `K-03` hanya rujukan) | Sistem *(aksi Ketua LPPM)* | `DISETUJUI` |
 | 2 | `MENUNGGU_PERSETUJUAN` *(hanya data lama sebelum v1.1)* | Backfill `prisma/backfill-disbursement-approved.ts` / ACC ulang proposal | Admin | `DISETUJUI` |
 | 3 | `DISETUJUI` | Input pencairan (`PATCH /finances/projects/:id/disburse`) | **Keuangan** | `TERCAIRKAN` |
 | 4 | `TERCAIRKAN` | Edit pencairan ulang (nominal/bukti) | Keuangan | `TERCAIRKAN` *(idem)* |
@@ -603,14 +612,15 @@ Sebelum menganggap diagram selesai, pastikan:
 
 - [ ] Ada **tepat 7 lane** (atau 6 + aksi Sistem digabung, dengan asumsi dicatat).
 - [ ] Semua tahap muncul berurutan: **Pengajuan → Verifikasi Administrasi → Plotting → Review → Keputusan Akhir → Pencairan**.
-- [ ] Setiap langkah `V-04`, `R-04`, `K-02`, `F-02` punya **semua cabang** (3/3/2/4 cabang).
+- [ ] Setiap langkah `V-04`, `R-04`, `K-02`, `F-02` punya **semua cabang** (3/3/2/4 cabang) — termasuk **sub-cabang `V-04` A**: `LOLOS` + sudah terplot → langsung L4, belum terplot → L3.
 - [ ] Loop **revisi administrasi** (bagian 4.1) dan **revisi ilmiah** (bagian 4.2) keduanya digambar.
-- [ ] **4 jalur `REJECTED`** ditampilkan sebagai terminal.
+- [ ] **3 panah `REJECTED`** (dari `V-04`, `R-04`, `K-02`) ditampilkan sebagai terminal — catatan: `TOLAK` administrasi mencakup 2 status asal (`SUBMITTED` & `ADMIN_REVISION`), tetap 1 panah dari `V-04`.
 - [ ] **Tarik kembali** (`ADMIN_VERIFIED → SUBMITTED`, Ketua LPPM) digambar.
 - [ ] **Reassign** digambar terpisah dari **plot baru**, dengan catatan *"tanpa perubahan status, tanpa notifikasi"*.
 - [ ] **Bulk skip → `failed`** digambar (minimal sebagai label pada jalur bulk).
 - [ ] `REVISION_PENDING` **tidak** digambar sebagai node yang bisa dicapai.
 - [ ] `DITOLAK` (pencairan) **tidak** digambar sebagai hasil transisi.
-- [ ] Tidak ada langkah **"Setujui Anggaran" terpisah** — anggaran disetujui **otomatis** di lane **Ketua LPPM** saat ACC (`K-03`), lalu handoff ke lane **Keuangan** untuk pencairan.
+- [ ] Tidak ada langkah **"Setujui Anggaran" terpisah** — anggaran disetujui **otomatis** saat ACC (`K-02` memicu `S-01` di L7; `K-03` hanya rujukan, **bukan node**), lalu handoff `S-01` → lane **Keuangan** untuk pencairan.
+- [ ] Akhir alur: panah `TERCAIRKAN` dari `F-02` (L6) **bercabang** ke `F-03` (L7) dan **L1 (Dosen)**, keduanya bermuara ke simpul **"Selesai" netral di luar lane**.
 - [ ] Keputusan akhir **hanya** Ketua LPPM; reviewer hanya memberi rekomendasi (`REVIEW_DONE`).
 - [ ] Semua panah **berlabel**.
