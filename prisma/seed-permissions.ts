@@ -1,5 +1,5 @@
 /**
- * Seed katalog Permission (70 izin) + mapping parity role bawaan.
+ * Seed katalog Permission (76 izin) + mapping parity role bawaan.
  *
  * Jalankan: npx ts-node -r dotenv/config prisma/seed-permissions.ts
  *
@@ -54,7 +54,6 @@ const PERMISSION_CATALOG: SeedPermission[] = [
   // ── Keuangan ───────────────────────────────────────────────────────
   { kode: P.KEUANGAN_LIHAT, nama: "Lihat Keuangan", grup: "Keuangan" },
   { kode: P.KEUANGAN_CAIKAN, nama: "Input Dana Terealisasi", grup: "Keuangan" },
-  { kode: P.KEUANGAN_SETUJUI, nama: "Setujui Anggaran Proyek", grup: "Keuangan" },
   { kode: P.KEUANGAN_EXPORT, nama: "Export Rekap Keuangan", grup: "Keuangan" },
 
   // ── Monitoring & Dashboard ─────────────────────────────────────────
@@ -168,7 +167,7 @@ const ROLE_GRANTS: Record<string, string[]> = {
     // Override verifikasi administrasi (Ketua LPPM boleh memutuskan & menarik)
     P.PROPOSAL_VERIFIKASI_ADMINISTRASI, P.KKM_PESERTA_VERIFIKASI,
     P.PENGABDIAN_LIHAT, P.PENGABDIAN_KELOLA, P.PENGABDIAN_DOKUMEN, P.PENGABDIAN_EXPORT,
-    P.KEUANGAN_LIHAT, P.KEUANGAN_SETUJUI, P.KEUANGAN_EXPORT,
+    P.KEUANGAN_LIHAT, P.KEUANGAN_EXPORT,
     P.MONITORING_PROYEK_LIHAT, P.DASHBOARD_ADMIN, P.DASHBOARD_KKM,
     P.KKM_PERIODE_LIHAT, P.KKM_PERIODE_DETAIL, P.KKM_PERIODE_KELOLA, P.KKM_SKEMA_LIHAT,
     P.KKM_LOKASI_LIHAT, P.KKM_LOKASI_KELOLA,
@@ -286,6 +285,19 @@ const main = async () => {
       where: { id: { in: staleLinks.map((l) => l.id) } },
     });
     console.log(`✓ ${staleLinks.length} grant basi dihapus.`);
+  }
+
+  // Hapus juga baris Permission yang sudah tidak ada di katalog (izin yang
+  // dicabut, mis. keuangan.setujui) supaya tidak muncul lagi di matriks
+  // Role & Permission.
+  const orphanCount = await prisma.permission.count({
+    where: { kode: { notIn: validKode } },
+  });
+  if (orphanCount > 0) {
+    await prisma.permission.deleteMany({
+      where: { kode: { notIn: validKode } },
+    });
+    console.log(`✓ ${orphanCount} izin basi dihapus dari katalog.`);
   }
 
   for (const [roleName, kodes] of Object.entries(ROLE_GRANTS)) {

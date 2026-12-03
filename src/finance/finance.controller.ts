@@ -3,7 +3,6 @@ import { AuthenticatedRequest } from "../auth/types/auth.jwt.types";
 import { HttpError } from "../common/errors/http-error";
 import { StatusPencairanDana } from "../generated/prisma/enums";
 import {
-  approveProjectFunding,
   disburseProject,
   exportFinanceExcel,
   getFinanceProjectDetail,
@@ -112,30 +111,6 @@ export const getFinanceProjectDetailController = async (
       error,
       res,
       "Terjadi kesalahan pada server saat mengambil detail proyek.",
-    );
-  }
-};
-
-export const approveProjectFundingController = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<Response> => {
-  try {
-    const userId = Number(req.user?.userId);
-
-    if (!Number.isInteger(userId) || userId <= 0) {
-      throw new HttpError("Unauthorized.", 401);
-    }
-
-    const projectId = parseProjectId(req.params.id);
-    const result = await approveProjectFunding(projectId, userId);
-
-    return res.status(200).json(result);
-  } catch (error) {
-    return sendError(
-      error,
-      res,
-      "Terjadi kesalahan pada server saat menyetujui anggaran proyek.",
     );
   }
 };
