@@ -1,9 +1,10 @@
 # PRD — Flowchart Swimlane Modul Penelitian
 
 > **Tipe:** Kontrak spesifikasi untuk **pembuatan diagram swimlane (flowchart)** — *bukan* dokumen usulan fitur baru.
-> **Sumber:** dibaca langsung dari kode BE `sip3m-be` (branch `main`) pada 26 November 2026.
+> **Sumber:** dibaca langsung dari kode BE `sip3m-be` (branch `main`) pada 26 November 2026; **diperbarui 3 Desember 2026** mengikuti alur pencairan satu kali approve (branch `feat/pencairan-satu-approve`).
 > **Kode sumber utama:** `src/proposals/proposal.service.ts`, `src/proposals/proposal.routes.ts`, `src/finance/finance.service.ts`, `src/finance/finance.routes.ts`, `prisma/schema.prisma`, `prisma/seed-permissions.ts`.
-> **Versi dokumen:** 1.0 · **Tanggal:** 26 November 2026
+> **Versi dokumen:** 1.1 · **Tanggal:** 3 Desember 2026 *(v1.0 — 26 November 2026)*
+> **Perubahan v1.1:** pencairan **disatukan** dengan persetujuan proposal — saat Ketua LPPM meng-ACC (`ACCEPTED`), anggaran otomatis `DISETUJUI` dan proyek langsung dilempar ke lane Keuangan. Tahap "Setujui Anggaran" kedua, endpoint `PATCH /finances/projects/:id/approve`, permission `keuangan.setujui`, serta menu sidebar "Keuangan & Hibah" (Ketua LPPM) **dihapus**.
 > **Untuk:** AI/pembuat diagram yang akan menggambar **Flowchart Swimlane Modul Penelitian**.
 
 ---
@@ -21,7 +22,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 | `T-xx` | 3 · Plotting Reviewer | Staff LPPM |
 | `R-xx` | 4 · Review Ilmiah | Reviewer |
 | `K-xx` | 5 · Keputusan Akhir | Ketua LPPM |
-| `F-xx` | 6 · Pencairan Dana | Keuangan / Ketua LPPM |
+| `F-xx` | 6 · Pencairan Dana | Keuangan |
 | `S-xx` | Aksi latar (Sistem) | Sistem |
 
 ### Konvensi simpul (node)
@@ -65,7 +66,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 | L2 | **Reviewer Administrasi** | `REVIEWER_ADMINISTRASI` | Gerbang administrasi: memeriksa kelengkapan berkas via checklist → Lolos / Revisi / Tolak | `proposal.verifikasi-administrasi`, `proposal.lihat`, `proposal.lihat-detail` |
 | L3 | **Staff LPPM** | `STAFF_LPPM` | Menentukan reviewer (plotting otomatis, manual, dan reassign) | `proposal.plotting`, `proposal.status`, `proposal.lihat`, `proposal.lihat-detail`, `proposal.lihat-review`, `keuangan.lihat` |
 | L4 | **Reviewer** | `REVIEWER` / `REVIEWER_EKSTERNAL` | Menilai proposal (5 aspek) + memberi rekomendasi | `proposal.review`, `proposal.status`, `proposal.lihat`, `proposal.lihat-detail`, `proposal.lihat-review` |
-| L5 | **Ketua LPPM** | `KETUA_LPPM` | Keputusan akhir (Terima/Tolak), override verifikasi administrasi, menyetujui anggaran | `proposal.status`, `proposal.plotting`, `proposal.verifikasi-administrasi`, `keuangan.setujui`, `keuangan.lihat` |
+| L5 | **Ketua LPPM** | `KETUA_LPPM` | Keputusan akhir (Terima/Tolak) — meng-ACC proposal sekaligus **melempar anggaran ke Keuangan** (otomatis `DISETUJUI`), override verifikasi administrasi | `proposal.status`, `proposal.plotting`, `proposal.verifikasi-administrasi`, `keuangan.lihat` |
 | L6 | **Keuangan** | `KEUANGAN` | Input pencairan dana + bukti transfer | `keuangan.cairkan`, `keuangan.lihat`, `keuangan.export` |
 | L7 | **Sistem** | — (otomatis) | Notifikasi in-app, pembuatan proyek & milestone otomatis, validasi/race-guard | — |
 
@@ -73,7 +74,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 
 - **`STAFF_LPPM` memegang permission `proposal.status`, tetapi daftar transisinya KOSONG** (`ROLE_STATUS_TRANSITIONS.STAFF_LPPM = {}`). Artinya Staff LPPM **tidak bisa** mengubah status lewat endpoint umum — perubahan status hanya terjadi lewat aksi khusus (submit, verifikasi, plotting, evaluate, keputusan akhir). **Jangan menggambar Staff LPPM sebagai aktor perubahan status.**
 - **`REVIEWER_ADMINISTRASI` tidak punya `proposal.plotting`** — dia tidak boleh muncul di tahap 3.
-- **`KEUANGAN` tidak punya `keuangan.setujui`** — persetujuan anggaran **bukan** di lane Keuangan, melainkan di lane Ketua LPPM.
+- **Tidak ada lagi tahap "Setujui Anggaran" terpisah** — persetujuan anggaran terjadi **otomatis saat Ketua LPPM meng-ACC proposal** (`ACCEPTED`, langkah `K-03`). Permission `keuangan.setujui` sudah **dihapus** dari katalog izin; role `KEUANGAN` langsung menerima proyek berstatus `DISETUJUI` (siap dicairkan).
 - **`DOSEN` tidak punya `proposal.status`** — Dosen hanya bisa `submit` (endpoint khusus) dan mengedit/hapus draft.
 - **Ketua LPPM adalah satu-satunya yang bisa `revoke` (tarik kembali) verifikasi administrasi** — dijaga `requireRole([KETUA_LPPM])`.
 - Reviewer internal dan eksternal **memiliki perilaku transisi yang identik** — boleh digambar sebagai **satu lane** dengan dua label role.
@@ -91,7 +92,7 @@ Dokumen ini adalah **satu-satunya sumber kebenaran** untuk diagram. Jangan menam
 | **3** | Plotting Reviewer | L3 Staff LPPM | `ADMIN_VERIFIED` | `UNDER_REVIEW` | `POST /proposals/:id/reviewer` atau `POST /proposals/bulk-assign-reviewers` |
 | **4** | Review Ilmiah | L4 Reviewer | `UNDER_REVIEW` | `REVIEW_DONE` / `REVISION` / `REJECTED` | `PUT /proposals/:id/evaluate` |
 | **5** | Keputusan Akhir | L5 Ketua LPPM | `REVIEW_DONE` | `ACCEPTED` / `REJECTED` | `PATCH /proposals/:id/status` |
-| **6** | Pencairan Dana | L5 → L6 | `disbursement: MENUNGGU_PERSETUJUAN` | `DISETUJUI` → `TERCAIRKAN` | `PATCH /finances/projects/:id/approve` lalu `PATCH /finances/projects/:id/disburse` |
+| **6** | Pencairan Dana | L6 (handoff otomatis dari L5) | `disbursement: DISETUJUI` *(otomatis saat ACC)* | `TERCAIRKAN` | `PATCH /finances/projects/:id/disburse` |
 
 ### 2.2 Diagram tingkat tinggi (referensi untuk AI)
 
@@ -113,7 +114,6 @@ flowchart TB
     end
     subgraph L5["L5 · Ketua LPPM"]
         K1{"Keputusan akhir<br/>K-01 → K-03"}
-        K2{"Setujui anggaran<br/>K-04"}
     end
     subgraph L6["L6 · Keuangan"]
         F1{"Input pencairan<br/>F-01 → F-03"}
@@ -123,8 +123,7 @@ flowchart TB
     V2 -- "LOLOS" --> T1
     T1 --> R1
     R1 -- "APPROVED" --> K1
-    K1 -- "ACCEPTED" --> K2
-    K2 -- "DISETUJUI" --> F1
+    K1 -- "ACCEPTED<br/>(anggaran DISETUJUI)" --> F1
     F1 -- "TERCAIRKAN" --> END1(["Selesai"])
 ```
 
@@ -344,18 +343,15 @@ flowchart LR
 
   | Cabang | `status` baru | Efek samping (Sistem `S-01`) | Handoff |
   |---|---|---|---|
-  | **A** | **`ACCEPTED`** | Notifikasi ke dosen + **auto-buat `PengabdianProject`** | ➡ **Lane L5 (`K-03`) → Lane L6** |
+  | **A** | **`ACCEPTED`** | Notifikasi ke dosen + **auto-buat `PengabdianProject`** dengan anggaran langsung **`DISETUJUI`** | ➡ **Lane L5 (`K-03`) → Lane L6** |
   | **B** | **`REJECTED`** | Notifikasi "Proposal Ditolak" | ⛔ **terminal** |
 
-#### `K-03` — Setujui anggaran proyek
-- **Aktor:** Ketua LPPM *(bukan Keuangan)*
-- **Aksi:** `PATCH /finances/projects/:id/approve` (permission `keuangan.setujui`).
-- **Prasyarat:** proyek pengabdian sudah ada (dibuat otomatis oleh `S-01`).
-- **Percabangan (decision):**
-  - `disbursement_status` = `DISETUJUI`? → `400` *"sudah disetujui"*.
-  - `disbursement_status` = `TERCAIRKAN`? → `400` *"sudah dicairkan, persetujuan anggaran tidak dapat diubah"*.
-  - Selain itu → status pencairan → **`DISETUJUI`** + `disbursement_approved_at/by`.
-- **Handoff ➡ Lane L6 (Keuangan)**
+#### `K-03` — Anggaran disetujui otomatis (satu kali approve)
+- **Aktor:** Sistem *(di dalam aksi `K-02` Ketua LPPM)* — **bukan** aksi terpisah.
+- **Aksi:** dalam transaksi `PATCH /proposals/:id/status` yang sama, saat status → `ACCEPTED`: proyek dibuat dengan `disbursement_status = DISETUJUI` + `disbursement_approved_at/by`. Bila proyek sudah ada dan masih `MENUNGGU_PERSETUJUAN` (data lama / ACC ulang), ikut di-set `DISETUJUI`.
+- **Prasyarat:** proyek pengabdian (dibuat otomatis oleh `S-01`).
+- **Percabangan (decision):** — (linear, otomatis). **Tidak ada endpoint approve terpisah** — `PATCH /finances/projects/:id/approve` **dihapus**, sehingga tidak ada persetujuan ganda.
+- **Handoff ➡ Lane L6 (Keuangan)** — proyek langsung siap dicairkan.
 
 ---
 
@@ -364,14 +360,14 @@ flowchart LR
 #### `F-01` — Pantau proyek
 - **Aktor:** Keuangan
 - **Aksi:** `GET /finances/summary`, `GET /finances/projects`, `GET /finances/projects/:id` (permission `keuangan.lihat`), `GET /finances/export/excel` (`keuangan.export`).
-- **Percabangan (decision):** status pencairan menunggu persetujuan? → **Ya** → menunggu `K-03`. **Tidak** → lanjut `F-02`.
+- **Percabangan (decision):** `disbursement_status` = `DISETUJUI`? → **Ya** → lanjut `F-02`. **Tidak** (masih `MENUNGGU_PERSETUJUAN` — hanya mungkin pada data lama sebelum v1.1) → menunggu backfill/ACC ulang.
 - **Handoff:** tidak ada.
 
 #### `F-02` — Input pencairan dana  ⭐
 - **Aktor:** Keuangan
 - **Aksi:** `PATCH /finances/projects/:id/disburse` (permission `keuangan.cairkan`) dengan `realized_amount`, opsional `proof` (upload ke `keuangan/pencairan/<projectId>/...`), opsional `note`.
 - **Percabangan (decision) — urutan pemeriksaan:**
-  1. `disbursement_status` = `MENUNGGU_PERSETUJUAN`? → `400` *"Anggaran proyek belum disetujui Ketua LPPM."*
+  1. `disbursement_status` = `MENUNGGU_PERSETUJUAN`? → `400` *"Anggaran proyek belum disetujui Ketua LPPM. Pencairan belum dapat diinput."* (hanya data lama sebelum v1.1 — data baru selalu `DISETUJUI` sejak `ACCEPTED`)
   2. `disbursement_status` = `DITOLAK`? → `400` *"Anggaran proyek ditolak."*
   3. `realized_amount` > `funding_request_amount`? → `400` *"realized_amount melebihi funding_request_amount."*
   4. **Semua lolos** → status pencairan → **`TERCAIRKAN`**, `realized_amount`, `disbursed_at/by` terisi.
@@ -389,7 +385,7 @@ flowchart LR
 
 | ID | Aksi | Pemicu | Efek |
 |---|---|---|---|
-| `S-01` | Auto-buat proyek + milestone | `PATCH /proposals/:id/status` → `ACCEPTED` | Membuat `PengabdianProject` (`status = PENDING`, `disbursement_status = MENUNGGU_PERSETUJUAN`, `project_code` dari ID proposal) **+ 4 milestone default**: (1) *Tanda Tangan Kontrak* 0%, (2) *Laporan Kemajuan 1* 30%, (3) *Laporan Kemajuan 2* 70%, (4) *Laporan Akhir* 100%. **Idempotent** — tidak membuat ganda bila proyek sudah ada. |
+| `S-01` | Auto-buat proyek + milestone | `PATCH /proposals/:id/status` → `ACCEPTED` | Membuat `PengabdianProject` (`status = PENDING`, `disbursement_status = DISETUJUI` — anggaran langsung disetujui, `disbursement_approved_at/by` terisi, `project_code` dari ID proposal) **+ 4 milestone default**: (1) *Tanda Tangan Kontrak* 0%, (2) *Laporan Kemajuan 1* 30%, (3) *Laporan Kemajuan 2* 70%, (4) *Laporan Akhir* 100%. **Idempotent** — tidak membuat ganda bila proyek sudah ada; bila proyek lama masih `MENUNGGU_PERSETUJUAN`, ikut di-set `DISETUJUI`. |
 | `S-02` | Notifikasi in-app | Setiap transisi status / plotting / pencairan pertama | Pesan ringkas ke `user_id` terkait (dosen / reviewer). |
 | `S-03` | Audit log | `VERIFY_ADMIN` dan aksi lain | Mencatat pelaku, aksi, objek, status SUCCESS/FAILED. |
 | `S-04` | Race-guard klaim & plot | `claim`, `assign` (manual/bulk) | `updateMany` + guard field di dalam transaksi — mencegah klaim ganda & plot ganda. |
@@ -501,7 +497,7 @@ Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar)
 - **Reviewer menilai dua kali:** baris review di-upsert — skor lama tertimpa, bukan bertambah.
 - **Milestone dobel saat ACCEPTED:** dicegah guard idempotent (`findUnique` by `proposal_id`).
 - **Pencairan berulang:** `TERCAIRKAN` masih boleh diedit (nominal/bukti) — selama bukan `MENUNGGU_PERSETUJUAN`/`DITOLAK`. Notifikasi hanya pencairan pertama.
-- **Anggaran disetujui setelah dicairkan:** diblokir `400`.
+- **Persetujuan anggaran ganda:** tidak mungkin terjadi — endpoint approve sudah dihapus (v1.1); anggaran disetujui sekali saja saat `ACCEPTED`.
 - **Checklist administrasi kosong:** bila master `CHECKLIST_ADMINISTRASI` belum diatur, `LOLOS` → `400` (tidak ada item untuk dicentang).
 
 ---
@@ -541,13 +537,13 @@ Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar)
 
 | # | Status Awal | Aksi / Trigger | Aktor | Status Berikutnya |
 |---|---|---|---|---|
-| 1 | `MENUNGGU_PERSETUJUAN` | Proyek otomatis dibuat saat proposal `ACCEPTED` | Sistem | `MENUNGGU_PERSETUJUAN` *(awal)* |
-| 2 | `MENUNGGU_PERSETUJUAN` | Setujui anggaran (`PATCH /finances/projects/:id/approve`) | **Ketua LPPM** | `DISETUJUI` |
+| 1 | — (awal) | Proyek otomatis dibuat saat proposal `ACCEPTED` **+ anggaran langsung disetujui** (`K-02`/`K-03`) | Sistem *(aksi Ketua LPPM)* | `DISETUJUI` |
+| 2 | `MENUNGGU_PERSETUJUAN` *(hanya data lama sebelum v1.1)* | Backfill `prisma/backfill-disbursement-approved.ts` / ACC ulang proposal | Admin | `DISETUJUI` |
 | 3 | `DISETUJUI` | Input pencairan (`PATCH /finances/projects/:id/disburse`) | **Keuangan** | `TERCAIRKAN` |
 | 4 | `TERCAIRKAN` | Edit pencairan ulang (nominal/bukti) | Keuangan | `TERCAIRKAN` *(idem)* |
 | — | `DITOLAK` | *(tidak pernah ditulis oleh kode)* | — | **status mati** — lihat 4.8 |
 
-**Guard pencairan:** `MENUNGGU_PERSETUJUAN` → `400` (belum disetujui); `DITOLAK` → `400`; `realized_amount > funding_request_amount` → `400`.
+**Guard pencairan:** `MENUNGGU_PERSETUJUAN` → `400` (belum disetujui — praktis tidak terjadi untuk data baru karena otomatis `DISETUJUI` sejak `ACCEPTED`); `DITOLAK` → `400`; `realized_amount > funding_request_amount` → `400`.
 
 ### 5.3 Peta role → transisi yang diizinkan pada `PATCH /proposals/:id/status`
 
@@ -585,7 +581,7 @@ Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar)
 | `GET /proposals/me` | `proposal.saya` | Dosen | Proposal saya |
 | `GET /proposals/assigned` | `proposal.review` | Reviewer | Penugasan saya |
 | `GET /proposals/:id` | `proposal.lihat-detail` | multi-role | Detail |
-| `PATCH /proposals/:id/status` | `proposal.status` | KETUA/STAFF/REVIEWER/REVIEWER_EKSTERNAL | Transisi umum |
+| `PATCH /proposals/:id/status` | `proposal.status` | KETUA/STAFF/REVIEWER/REVIEWER_EKSTERNAL | Transisi umum — saat `ACCEPTED`: auto-buat proyek + anggaran `DISETUJUI` |
 | `POST /proposals/bulk-assign-reviewers` | `proposal.plotting` | Staff LPPM / Ketua LPPM | Plot massal |
 | `GET /proposals/:id/reviewer-candidates` | `proposal.plotting` | Staff LPPM / Ketua LPPM | Kandidat + hasil plotting |
 | `POST /proposals/:id/reviewer` | `proposal.plotting` | Staff LPPM / Ketua LPPM | Plot manual (belum terplot) |
@@ -595,8 +591,9 @@ Ada **4 jalur menuju `REJECTED`**, semuanya berakhir (tidak ada transisi keluar)
 | `GET /finances/summary` | `keuangan.lihat` | Keuangan, Staff LPPM, Ketua LPPM | Ringkasan |
 | `GET /finances/projects` · `/:id` | `keuangan.lihat` | sama | Daftar / detail proyek |
 | `GET /finances/export/excel` | `keuangan.export` | Keuangan, Ketua LPPM | Ekspor |
-| `PATCH /finances/projects/:id/approve` | `keuangan.setujui` | **Ketua LPPM** | `MENUNGGU_PERSETUJUAN → DISETUJUI` |
-| `PATCH /finances/projects/:id/disburse` | `keuangan.cairkan` | **Keuangan** | `→ TERCAIRKAN` |
+| `PATCH /finances/projects/:id/disburse` | `keuangan.cairkan` | **Keuangan** | `DISETUJUI → TERCAIRKAN` |
+
+> **Dihapus (v1.1):** `PATCH /finances/projects/:id/approve` (permission `keuangan.setujui`) — pengesahan anggaran kini otomatis di dalam `PATCH /proposals/:id/status` saat `ACCEPTED`.
 
 ---
 
@@ -614,6 +611,6 @@ Sebelum menganggap diagram selesai, pastikan:
 - [ ] **Bulk skip → `failed`** digambar (minimal sebagai label pada jalur bulk).
 - [ ] `REVISION_PENDING` **tidak** digambar sebagai node yang bisa dicapai.
 - [ ] `DITOLAK` (pencairan) **tidak** digambar sebagai hasil transisi.
-- [ ] Persetujuan anggaran berada di lane **Ketua LPPM**, bukan Keuangan.
+- [ ] Tidak ada langkah **"Setujui Anggaran" terpisah** — anggaran disetujui **otomatis** di lane **Ketua LPPM** saat ACC (`K-03`), lalu handoff ke lane **Keuangan** untuk pencairan.
 - [ ] Keputusan akhir **hanya** Ketua LPPM; reviewer hanya memberi rekomendasi (`REVIEW_DONE`).
 - [ ] Semua panah **berlabel**.
