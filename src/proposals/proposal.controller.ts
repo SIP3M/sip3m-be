@@ -47,6 +47,7 @@ import {
   releaseAdminVerificationClaim,
   submitAdminVerification,
   revokeAdminVerification,
+  isBlindRole,
 } from "./proposal.service";
 import type { ProposalFiles } from "./proposal.types";
 
@@ -139,6 +140,12 @@ export const getAllProposalsController = async (
       throw new HttpError("Unauthorized", 401);
     }
 
+    // Buta identitas: reviewer internal hanya menerima judul/skema —
+    // field identitas dimask dan pencarian dibatasi di service.
+    const blind = isBlindRole(
+      String(req.user.role ?? req.user.roles ?? "").toUpperCase(),
+    );
+
     const queryValidation = getAllProposalsQuerySchema.safeParse(req.query);
 
     if (!queryValidation.success) {
@@ -154,6 +161,7 @@ export const getAllProposalsController = async (
       skema: queryValidation.data.skema,
       tahun: queryValidation.data.tahun,
       status: queryValidation.data.status as ProposalStatus | undefined,
+      blind,
     });
 
     return res.status(200).json({
@@ -227,6 +235,12 @@ export const getAssignedProposalsController = async (
 
     const reviewerId = Number(req.user.userId);
 
+    // Buta identitas: reviewer internal hanya menerima judul/skema —
+    // field identitas dimask dan pencarian dibatasi di service.
+    const blind = isBlindRole(
+      String(req.user.role ?? req.user.roles ?? "").toUpperCase(),
+    );
+
     const queryValidation = getAllProposalsQuerySchema.safeParse(req.query);
 
     if (!queryValidation.success) {
@@ -241,6 +255,7 @@ export const getAssignedProposalsController = async (
       page: queryValidation.data.page,
       search: queryValidation.data.search,
       status: queryValidation.data.status as ProposalStatus | undefined,
+      blind,
     });
 
     return res.status(200).json({
@@ -282,7 +297,11 @@ export const getProposalByIdController = async (
       throw new HttpError("Unauthorized", 401);
     }
 
-    const proposal = await getProposalById(proposalId);
+    const proposal = await getProposalById(proposalId, {
+      // Buta identitas: reviewer internal hanya menerima dokumen + metadata
+      // ilmiah — identitas dosen/mahasiswa/fakultas disembunyikan.
+      blind: isBlindRole(userRole),
+    });
 
     if (userRole === "DOSEN" && proposal.lead_researcher_id !== userId) {
       throw new HttpError(

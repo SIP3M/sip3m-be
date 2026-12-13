@@ -3,9 +3,11 @@ import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../prisma";
 import { HttpError } from "../common/errors/http-error";
 import {
+  AdminSide,
   AdminVerificationDecision,
   PengabdianStatus,
   ProposalStatus,
+  ReviewSide,
   StatusPencairanDana,
 } from "../generated/prisma/enums";
 import { recordAudit } from "../audit/audit.service";
@@ -22,6 +24,85 @@ import type {
 
 const BUCKET_NAME = "lppm_documents";
 const PROPOSALS_PER_PAGE = 5;
+
+// =============================================
+// Review paralel — status agregat & buta identitas
+// =============================================
+
+/** Role yang TIDAK boleh melihat identitas dosen/mahasiswa (buta identitas). */
+const BLIND_IDENTITY_ROLES = new Set<string>([
+  ROLES.REVIEWER,
+  ROLES.REVIEWER_EKSTERNAL,
+]);
+
+/** Field identitas yang disembunyikan dari reviewer internal. */
+const BLIND_IDENTITY_FIELDS = [
+  "nama_ketua",
+  "nidn_ketua",
+  "dosen_terlibat",
+  "nidn_dosen_terlibat",
+  "nama_anggota",
+  "nim_anggota",
+  "faculty",
+  "instansi",
+  "lead_researcher_id",
+] as const;
+
+/** Sembunyikan identitas (buta identitas) pada satu baris proposal. */
+const maskProposalForBlind = <T extends object>(row: T): T => {
+  const masked = { ...(row as Record<string, unknown>) };
+  for (const field of BLIND_IDENTITY_FIELDS) {
+    if (field in masked) masked[field] = null;
+  }
+  if (masked.user && typeof masked.user === "object") {
+    const user = { ...(masked.user as Record<string, unknown>) };
+    for (const field of ["name", "email", "nidn_nip"]) {
+      if (field in user) user[field] = null;
+    }
+    masked.user = user;
+  }
+  return masked as T;
+};
+
+/**
+ * Menurunkan `status` agregat dari DUA sisi keputusan independen
+ * (review paralel: verifikasi administrasi × review ilmiah).
+ *
+ * Urutan aturan:
+ * 1. REJECTED dari reviewer internal men-dominasi (terminal).
+ * 2. Administrasi minta resubmit (REVISI/TOLAK) → ADMIN_REVISION.
+ * 3. Reviewer minta revisi → REVISION.
+ * 4. Keduanya final (LOLOS + APPROVED) → REVIEW_DONE (menunggu Ketua).
+ * 5. Administrasi LOLOS, review belum final → UNDER_REVIEW
+ *    (atau ADMIN_VERIFIED bila reviewer belum terplot — menunggu plotting).
+ * 6. Selebihnya (administrasi belum keputusan) → SUBMITTED.
+ *
+ * Sisi yang sudah final (LOLOS/APPROVED) tidak pernah diminta cek ulang;
+ * hanya sisi yang minta revisi yang kembali PENDING saat dosen resubmit.
+ */
+const resolveProposalStatus = (input: {
+  adminSide: AdminSide;
+  reviewSide: ReviewSide;
+  hasReviewer: boolean;
+}): ProposalStatus => {
+  const { adminSide, reviewSide, hasReviewer } = input;
+
+  if (reviewSide === ReviewSide.REJECTED) return ProposalStatus.REJECTED;
+  if (adminSide === AdminSide.NEEDS_RESUBMIT)
+    return ProposalStatus.ADMIN_REVISION;
+  if (reviewSide === ReviewSide.REVISION) return ProposalStatus.REVISION;
+  if (adminSide === AdminSide.LOLOS && reviewSide === ReviewSide.APPROVED)
+    return ProposalStatus.REVIEW_DONE;
+  if (adminSide === AdminSide.LOLOS)
+    return hasReviewer
+      ? ProposalStatus.UNDER_REVIEW
+      : ProposalStatus.ADMIN_VERIFIED;
+  return ProposalStatus.SUBMITTED;
+};
+
+/** True bila role tersebut tidak boleh melihat identitas (buta identitas). */
+export const isBlindRole = (role: string | undefined): boolean =>
+  Boolean(role && BLIND_IDENTITY_ROLES.has(role.toUpperCase()));
 
 const buildProjectCode = (proposalId: number): string => {
   return `PENG-${new Date().getFullYear()}-${proposalId}`;
@@ -221,12 +302,14 @@ export const getAllProposals = async ({
   skema,
   tahun,
   status,
+  blind,
 }: {
   page: number;
   search?: string;
   skema?: string;
   tahun?: number;
   status?: ProposalStatus;
+  blind?: boolean;
 }) => {
   const skip = (page - 1) * PROPOSALS_PER_PAGE;
   const skemaSearchFromSearch = await normalizeSkemaSearch(search);
@@ -255,6 +338,9 @@ export const getAllProposals = async ({
 
   const orFilters: Prisma.proposalsWhereInput[] = [];
   if (search) {
+    // Buta identitas: pencarian reviewer internal dibatasi ke judul/skema —
+    // mencari pada field tersembunyi (nama/NIDN/fakultas) tetap membocorkan
+    // keberadaan identitas lewat hasil pencarian.
     orFilters.push(
       {
         title: {
@@ -262,44 +348,48 @@ export const getAllProposals = async ({
           mode: "insensitive",
         },
       },
-      {
-        faculty: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        nama_ketua: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        nidn_ketua: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        user: {
-          is: {
-            name: {
-              contains: search,
-              mode: "insensitive",
+      ...(blind
+        ? []
+        : ([
+            {
+              faculty: {
+                contains: search,
+                mode: "insensitive",
+              },
             },
-          },
-        },
-      },
-      {
-        user: {
-          is: {
-            nidn_nip: {
-              contains: search,
-              mode: "insensitive",
+            {
+              nama_ketua: {
+                contains: search,
+                mode: "insensitive",
+              },
             },
-          },
-        },
-      },
+            {
+              nidn_ketua: {
+                contains: search,
+                mode: "insensitive",
+              },
+            },
+            {
+              user: {
+                is: {
+                  name: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+              },
+            },
+            {
+              user: {
+                is: {
+                  nidn_nip: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+              },
+            },
+          ] satisfies Prisma.proposalsWhereInput[])),
     );
 
     if (skemaSearchFromSearch) {
@@ -325,6 +415,8 @@ export const getAllProposals = async ({
         faculty: true,
         funding_request_amount: true,
         status: true,
+        admin_side: true,
+        review_side: true,
         skema: true,
         sumber_pendanaan: true,
         sumber_data_penelitian: true,
@@ -391,7 +483,7 @@ export const getAllProposals = async ({
   ]);
 
   const data = rawData.map(({ reviewers, ...proposal }) => ({
-    ...proposal,
+    ...(blind ? maskProposalForBlind(proposal) : proposal),
     assigned_reviewer: reviewers[0]
       ? {
           name: reviewers[0].reviewer.name,
@@ -416,18 +508,22 @@ export const getAssignedProposalsForReviewer = async ({
   page,
   search,
   status,
+  blind,
 }: {
   reviewerId: number;
   page: number;
   search?: string;
   status?: ProposalStatus;
+  blind?: boolean;
 }) => {
   const skip = (page - 1) * PROPOSALS_PER_PAGE;
   const skemaSearch = await normalizeSkemaSearch(search);
-  const effectiveStatus = status ?? ProposalStatus.UNDER_REVIEW;
 
   const orFilters: Prisma.proposalsWhereInput[] = [];
   if (search) {
+    // Buta identitas: pencarian reviewer internal dibatasi ke judul/skema —
+    // mencari pada field tersembunyi (nama/NIDN/fakultas) tetap membocorkan
+    // keberadaan identitas lewat hasil pencarian.
     orFilters.push(
       {
         title: {
@@ -435,44 +531,48 @@ export const getAssignedProposalsForReviewer = async ({
           mode: "insensitive",
         },
       },
-      {
-        faculty: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        nama_ketua: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        nidn_ketua: {
-          contains: search,
-          mode: "insensitive",
-        },
-      },
-      {
-        user: {
-          is: {
-            name: {
-              contains: search,
-              mode: "insensitive",
+      ...(blind
+        ? []
+        : ([
+            {
+              faculty: {
+                contains: search,
+                mode: "insensitive",
+              },
             },
-          },
-        },
-      },
-      {
-        user: {
-          is: {
-            nidn_nip: {
-              contains: search,
-              mode: "insensitive",
+            {
+              nama_ketua: {
+                contains: search,
+                mode: "insensitive",
+              },
             },
-          },
-        },
-      },
+            {
+              nidn_ketua: {
+                contains: search,
+                mode: "insensitive",
+              },
+            },
+            {
+              user: {
+                is: {
+                  name: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+              },
+            },
+            {
+              user: {
+                is: {
+                  nidn_nip: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+              },
+            },
+          ] satisfies Prisma.proposalsWhereInput[])),
     );
   }
 
@@ -480,14 +580,35 @@ export const getAssignedProposalsForReviewer = async ({
     orFilters.push({ skema: skemaSearch });
   }
 
+  // Review paralel: default tanpa filter status = semua proposal yang
+  // menunggu reviewer (sisi review PENDING/REVISION, non-terminal) —
+  // mencakup proposal yang masih berjalan di sisi administrasi. Filter
+  // status eksplisit tetap dihormati (FE mengirimnya untuk tab tertentu).
+  const statusWhere: Prisma.proposalsWhereInput = status
+    ? { status }
+    : {
+        review_side: { in: [ReviewSide.PENDING, ReviewSide.REVISION] },
+        status: {
+          notIn: [
+            ProposalStatus.DRAFT,
+            ProposalStatus.ACCEPTED,
+            ProposalStatus.REJECTED,
+          ],
+        },
+      };
+
   const whereClause: Prisma.proposalsWhereInput = {
-    status: effectiveStatus,
-    reviewers: {
-      some: {
-        reviewer_id: reviewerId,
+    AND: [
+      statusWhere,
+      {
+        reviewers: {
+          some: {
+            reviewer_id: reviewerId,
+          },
+        },
       },
-    },
-    ...(orFilters.length > 0 ? { OR: orFilters } : {}),
+      ...(orFilters.length > 0 ? [{ OR: orFilters }] : []),
+    ],
   };
 
   const [totalData, rawData] = await prisma.$transaction([
@@ -501,6 +622,8 @@ export const getAssignedProposalsForReviewer = async ({
         faculty: true,
         funding_request_amount: true,
         status: true,
+        admin_side: true,
+        review_side: true,
         skema: true,
         sumber_pendanaan: true,
         sumber_data_penelitian: true,
@@ -539,7 +662,7 @@ export const getAssignedProposalsForReviewer = async ({
   ]);
 
   const data = rawData.map(({ reviewers, ...proposal }) => ({
-    ...proposal,
+    ...(blind ? maskProposalForBlind(proposal) : proposal),
     assigned_at: reviewers[0]?.created_at ?? null,
   }));
 
@@ -619,6 +742,8 @@ export const getMyProposals = async ({
         faculty: true,
         funding_request_amount: true,
         status: true,
+        admin_side: true,
+        review_side: true,
         skema: true,
         sumber_pendanaan: true,
         sumber_data_penelitian: true,
@@ -658,7 +783,10 @@ export const getMyProposals = async ({
   };
 };
 
-export const getProposalById = async (proposalId: number) => {
+export const getProposalById = async (
+  proposalId: number,
+  options?: { blind?: boolean },
+) => {
   const proposal = await prisma.proposals.findUnique({
     where: { id: proposalId },
     select: {
@@ -668,6 +796,8 @@ export const getProposalById = async (proposalId: number) => {
       faculty: true,
       funding_request_amount: true,
       status: true,
+      admin_side: true,
+      review_side: true,
       skema: true,
       sumber_pendanaan: true,
       sumber_data_penelitian: true,
@@ -737,7 +867,9 @@ export const getProposalById = async (proposalId: number) => {
     throw new HttpError("Proposal tidak ditemukan.", 404);
   }
 
-  return proposal;
+  // Buta identitas: reviewer internal hanya melihat dokumen & metadata
+  // ilmiah — identitas dosen/mahasiswa/fakultas disembunyikan.
+  return options?.blind ? maskProposalForBlind(proposal) : proposal;
 };
 
 export const editProposal = async (
@@ -1015,10 +1147,35 @@ export const submitProposal = async (proposalId: number, userId: number) => {
     );
   }
 
+  // Review paralel: resubmit mengkonsumsi keputusan yang MENUNGGU dosen —
+  // admin_side NEEDS_RESUBMIT → PENDING (verifikator memeriksa ulang) dan
+  // review_side REVISION → PENDING (reviewer menilai ulang). Sisi yang sudah
+  // final (admin LOLOS / reviewer APPROVED) TIDAK disentuh — keputusannya
+  // bertahan, sesuai aturan simetris.
+  const adminSideBaru =
+    proposal.admin_side === AdminSide.NEEDS_RESUBMIT
+      ? AdminSide.PENDING
+      : proposal.admin_side;
+  const reviewSideBaru =
+    proposal.review_side === ReviewSide.REVISION
+      ? ReviewSide.PENDING
+      : proposal.review_side;
+
+  const sudahTerplot = await prisma.proposalReviewers.findFirst({
+    where: { proposal_id: proposalId },
+    select: { id: true },
+  });
+
   const updatedProposal = await prisma.proposals.update({
     where: { id: proposalId },
     data: {
-      status: ProposalStatus.SUBMITTED,
+      status: resolveProposalStatus({
+        adminSide: adminSideBaru,
+        reviewSide: reviewSideBaru,
+        hasReviewer: Boolean(sudahTerplot),
+      }),
+      admin_side: adminSideBaru,
+      review_side: reviewSideBaru,
       submitted_at: new Date(),
     },
   });
@@ -1051,16 +1208,12 @@ const ROLE_STATUS_TRANSITIONS: Record<
   // keputusan itu wajib lewat endpoint /proposals/:id/admin-verification
   // supaya checklist & riwayatnya tercatat. Plotting reviewer tetap milik staff.
   STAFF_LPPM: {},
-  REVIEWER: {
-    [ProposalStatus.ADMIN_VERIFIED]: [ProposalStatus.UNDER_REVIEW],
-    // Reviewer TIDAK punya hak menetapkan ACCEPTED/REJECTED —
-    // keputusan final ada di tangan Ketua LPPM (REVIEW_DONE → ACCEPTED/REJECTED).
-    [ProposalStatus.UNDER_REVIEW]: [ProposalStatus.REVISION],
-  },
-  REVIEWER_EKSTERNAL: {
-    [ProposalStatus.ADMIN_VERIFIED]: [ProposalStatus.UNDER_REVIEW],
-    [ProposalStatus.UNDER_REVIEW]: [ProposalStatus.REVISION],
-  },
+  // Reviewer TIDAK punya transisi status manual: status kini agregat turunan
+  // dari dua sisi keputusan (resolveProposalStatus). Keputusan reviewer hanya
+  // lewat endpoint evaluate — menimpa status secara manual akan melanggar
+  // invarian sisi (mis. menyetel REVIEW_DONE tanpa keputusan administrasi).
+  REVIEWER: {},
+  REVIEWER_EKSTERNAL: {},
 };
 
 export const updateProposalStatus = async (
@@ -1424,6 +1577,7 @@ const assertAssignableAdminVerifier = async (
 const PLOTTING_STATUSES: ProposalStatus[] = [
   ProposalStatus.SUBMITTED,
   ProposalStatus.ADMIN_REVISION,
+  ProposalStatus.REVISION,
   ProposalStatus.ADMIN_VERIFIED,
 ];
 
@@ -1436,12 +1590,13 @@ const PLOTTING_STATUSES: ProposalStatus[] = [
  *                             ke antrean klaim bebas); undefined = tidak
  *                             disentuh.
  * - Minimal satu terisi (400).
- * - Berlaku di status SUBMITTED / ADMIN_REVISION / ADMIN_VERIFIED — jadi
- *   penugasan bisa dilakukan SEBELUM verifikasi administrasi selesai.
- * - Status → UNDER_REVIEW hanya bila reviewer ditugaskan DAN proposal
- *   sudah ADMIN_VERIFIED. Selain itu status tetap (gate tetap berurutan:
- *   reviewer ilmiah baru menilai setelah administrasi LOLOS — nanti
- *   submitAdminVerification yang mendorongnya ke UNDER_REVIEW).
+ * - Berlaku di status SUBMITTED / ADMIN_REVISION / REVISION /
+ *   ADMIN_VERIFIED — penugasan bisa dilakukan SEBELUM verifikasi
+ *   administrasi selesai (plotting paralel), bahkan saat dosen sedang
+ *   mengerjakan revisi ilmiah.
+ * - Status diturunkan dari sisi keputusan (resolveProposalStatus): plot
+ *   reviewer saat administrasi sudah LOLOS langsung mendorong UNDER_REVIEW
+ *   (atau REVIEW_DONE bila review sudah APPROVED). Selain itu status tetap.
  * - Bila hanya verifikator yang dipilih (tanpa reviewer), proposal tetap
  *   di antrean — jatuh ke sistem klaim bebas bila adminVerifierId null.
  */
@@ -1463,6 +1618,8 @@ export const assignReviewerManualService = async (
       id: true,
       title: true,
       status: true,
+      admin_side: true,
+      review_side: true,
       faculty: true,
       lead_researcher_id: true,
       dosen_terlibat: true,
@@ -1493,7 +1650,7 @@ export const assignReviewerManualService = async (
 
   if (!PLOTTING_STATUSES.includes(proposal.status)) {
     throw new HttpError(
-      `Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
+      `Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
       409,
     );
   }
@@ -1560,8 +1717,18 @@ export const assignReviewerManualService = async (
     }
   }
 
-  const startReviewNow =
-    reviewer !== null && proposal.status === ProposalStatus.ADMIN_VERIFIED;
+  // Review paralel: status diturunkan dari sisi keputusan — plot reviewer
+  // saat administrasi sudah LOLOS langsung mendorong UNDER_REVIEW; selainnya
+  // status tetap (administrasi masih berjalan / menunggu revisi dosen).
+  const statusBaru =
+    reviewer !== null
+      ? resolveProposalStatus({
+          adminSide: proposal.admin_side,
+          reviewSide: proposal.review_side,
+          hasReviewer: true,
+        })
+      : proposal.status;
+  const statusBerubah = statusBaru !== proposal.status;
 
   const result = await prisma.$transaction(async (tx) => {
     // Cek ulang di dalam transaksi agar tidak ada plot ganda
@@ -1594,10 +1761,10 @@ export const assignReviewerManualService = async (
       });
     }
 
-    const updatedProposal = startReviewNow
+    const updatedProposal = statusBerubah
       ? await tx.proposals.update({
           where: { id: proposalId },
-          data: { status: ProposalStatus.UNDER_REVIEW },
+          data: { status: statusBaru },
         })
       : await tx.proposals.findUnique({
           where: { id: proposalId },
@@ -1619,7 +1786,7 @@ export const assignReviewerManualService = async (
         message: `Admin LPPM menugaskan Anda memeriksa verifikasi administrasi proposal "${proposal.title}". Klaim proposal ini untuk mulai memeriksa.`,
       });
     }
-    if (startReviewNow) {
+    if (statusBerubah && statusBaru === ProposalStatus.UNDER_REVIEW) {
       notifications.push({
         user_id: proposal.lead_researcher_id,
         title: "Proposal Sedang Ditinjau",
@@ -1643,8 +1810,8 @@ export const assignReviewerManualService = async (
   return {
     message:
       `${parts.join(" dan ")} ditugaskan ke proposal "${proposal.title}".` +
-      (startReviewNow
-        ? " Status proposal menjadi UNDER_REVIEW."
+      (statusBerubah
+        ? ` Status proposal menjadi ${statusBaru}.`
         : adminVerifierId !== null && reviewer === null
           ? " Penugasan verifikator tersimpan — proposal tetap di antrean verifikasi administrasi."
           : ""),
@@ -1693,6 +1860,8 @@ export const reassignReviewerService = async (
       id: true,
       title: true,
       status: true,
+      admin_side: true,
+      review_side: true,
       faculty: true,
       lead_researcher_id: true,
       dosen_terlibat: true,
@@ -1702,6 +1871,19 @@ export const reassignReviewerService = async (
 
   if (!proposal) {
     throw new HttpError("Proposal tidak ditemukan.", 404);
+  }
+
+  // Review paralel: keputusan final reviewer (APPROVED/REJECTED) tidak bisa
+  // disiasati lewat ganti reviewer — penugasan hanya diubah sebelum
+  // keputusan final diambil.
+  if (
+    proposal.review_side === ReviewSide.APPROVED ||
+    proposal.review_side === ReviewSide.REJECTED
+  ) {
+    throw new HttpError(
+      "Reviewer sudah memberi keputusan final pada proposal ini — penugasan tidak dapat diubah.",
+      409,
+    );
   }
 
   const existingAssignment = await prisma.proposalReviewers.findFirst({
@@ -1774,6 +1956,20 @@ export const reassignReviewerService = async (
       where: { id: stillAssigned.id },
       data: { reviewer_id: reviewer.id, created_at: new Date() },
     });
+
+    // Reviewer baru → sisi review direset (belum menilai) dan status
+    // agregat diturunkan ulang dari kombinasi sisi.
+    await tx.proposals.update({
+      where: { id: proposalId },
+      data: {
+        review_side: ReviewSide.PENDING,
+        status: resolveProposalStatus({
+          adminSide: proposal.admin_side,
+          reviewSide: ReviewSide.PENDING,
+          hasReviewer: true,
+        }),
+      },
+    });
   });
 
   const facultyName = reviewer.Fakultas?.nama ?? null;
@@ -1786,7 +1982,11 @@ export const reassignReviewerService = async (
     message: `Penugasan reviewer proposal "${proposal.title}" diubah menjadi "${reviewer.name}".`,
     data: {
       proposalId: proposal.id,
-      status: proposal.status,
+      status: resolveProposalStatus({
+        adminSide: proposal.admin_side,
+        reviewSide: ReviewSide.PENDING,
+        hasReviewer: true,
+      }),
       reviewer: {
         id: reviewer.id,
         name: reviewer.name,
@@ -1832,7 +2032,7 @@ export const setAdminVerifierService = async (
 
   if (!PLOTTING_STATUSES.includes(proposal.status)) {
     throw new HttpError(
-      `Penugasan verifikator hanya bisa diubah untuk status SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
+      `Penugasan verifikator hanya bisa diubah untuk status SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
       409,
     );
   }
@@ -1906,10 +2106,10 @@ export const setAdminVerifierService = async (
  * 1 reviewer (pilihan admin, atau auto bila tidak diisi) + opsional
  * 1 verifikator administrasi yang sama.
  *
- * Status yang diizinkan: SUBMITTED / ADMIN_REVISION / ADMIN_VERIFIED.
- * Status → UNDER_REVIEW hanya bila proposal sudah ADMIN_VERIFIED;
- * selain itu status tetap (penugasan verifikator/reviewer menunggu
- * keputusan administrasi — gate tetap berurutan).
+ * Status yang diizinkan: SUBMITTED / ADMIN_REVISION / REVISION /
+ * ADMIN_VERIFIED. Status diturunkan dari sisi keputusan: plot saat
+ * administrasi sudah LOLOS mendorong UNDER_REVIEW; selainnya status tetap
+ * (kedua sisi bekerja paralel setelah plotting).
  *
  * Kombinasi beda-beda per proposal dilakukan lewat POST
  * /proposals/:id/plotting (per proposal), bukan endpoint ini.
@@ -2001,7 +2201,7 @@ export const autoAssignReviewerService = async (
 
       if (!PLOTTING_STATUSES.includes(proposal.status)) {
         throw new Error(
-          `Proposal ID ${proposalId} belum bisa diplot (status: ${proposal.status} — harus SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED).`,
+          `Proposal ID ${proposalId} belum bisa diplot (status: ${proposal.status} — harus SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED).`,
         );
       }
 
@@ -2124,17 +2324,21 @@ export const autoAssignReviewerService = async (
           });
         }
 
-        // Status → UNDER_REVIEW hanya bila proposal sudah lolos
-        // administrasi. Bila masih SUBMITTED/ADMIN_REVISION, penugasan
-        // tersimpan dulu — gate tetap berurutan (LOLOS nanti mendorong
-        // ke UNDER_REVIEW karena reviewer sudah terplot).
-        const startReviewNow =
-          proposal.status === ProposalStatus.ADMIN_VERIFIED;
+        // Review paralel: status diturunkan dari sisi keputusan — plot
+        // reviewer saat administrasi sudah LOLOS langsung mendorong
+        // UNDER_REVIEW; selainnya status tetap (penugasan tersimpan dulu,
+        // kedua sisi bekerja paralel).
+        const statusBaru = resolveProposalStatus({
+          adminSide: proposal.admin_side,
+          reviewSide: proposal.review_side,
+          hasReviewer: true,
+        });
+        const statusBerubah = statusBaru !== proposal.status;
 
-        const updatedProposal = startReviewNow
+        const updatedProposal = statusBerubah
           ? await tx.proposals.update({
               where: { id: proposalId },
-              data: { status: ProposalStatus.UNDER_REVIEW },
+              data: { status: statusBaru },
             })
           : await tx.proposals.findUnique({
               where: { id: proposalId },
@@ -2155,7 +2359,7 @@ export const autoAssignReviewerService = async (
             message: `Admin LPPM menugaskan Anda memeriksa verifikasi administrasi proposal "${proposal.title}". Klaim proposal ini untuk mulai memeriksa.`,
           });
         }
-        if (startReviewNow) {
+        if (statusBerubah && statusBaru === ProposalStatus.UNDER_REVIEW) {
           notifications.push({
             user_id: proposal.lead_researcher_id,
             title: "Proposal Sedang Ditinjau",
@@ -2230,6 +2434,8 @@ export const evaluateProposal = async (
       title: true,
       status: true,
       lead_researcher_id: true,
+      admin_side: true,
+      review_side: true,
     },
   });
 
@@ -2237,17 +2443,19 @@ export const evaluateProposal = async (
     throw new HttpError("Proposal tidak ditemukan.", 404);
   }
 
-  // Review hanya boleh dilakukan saat proposal masih dalam proses review.
-  // REVIEW_DONE = sudah direview menunggu keputusan admin; ACCEPTED/REJECTED =
-  // keputusan final. Tanpa guard ini reviewer bisa meninjau ulang dan
-  // mengubah keputusan final tanpa melalui Ketua LPPM.
+  // Review paralel: reviewer hanya boleh menilai selama sisi review-nya
+  // belum final (PENDING/REVISION) dan proposal tidak terminal.
+  // APPROVED/REJECTED = keputusan final reviewer; ACCEPTED/REJECTED =
+  // keputusan final Ketua LPPM. Tanpa guard ini reviewer bisa mengubah
+  // keputusan final tanpa melalui Ketua LPPM.
   if (
-    proposal.status === ProposalStatus.REVIEW_DONE ||
     proposal.status === ProposalStatus.ACCEPTED ||
-    proposal.status === ProposalStatus.REJECTED
+    proposal.status === ProposalStatus.REJECTED ||
+    proposal.review_side === ReviewSide.APPROVED ||
+    proposal.review_side === ReviewSide.REJECTED
   ) {
     throw new HttpError(
-      proposal.status === ProposalStatus.REVIEW_DONE
+      proposal.review_side === ReviewSide.APPROVED
         ? "Proposal sudah direview dan menunggu keputusan akhir Ketua LPPM."
         : "Proposal sudah mendapatkan keputusan final dan tidak dapat direview ulang.",
       400,
@@ -2337,9 +2545,13 @@ export const evaluateProposal = async (
     };
   }
 
-  if (proposal.status !== ProposalStatus.UNDER_REVIEW) {
+  // Review paralel: final hanya bila sisi review masih menunggu (PENDING).
+  // Status tidak lagi jadi kunci — reviewer boleh menilai paralel saat
+  // administrasi masih berjalan (status SUBMITTED/ADMIN_REVISION/REVISION).
+  // REVISION = menunggu dosen submit perbaikan; nilai ulang setelah resubmit.
+  if (proposal.review_side === ReviewSide.REVISION) {
     throw new HttpError(
-      `Proposal belum dapat disubmit review. Status saat ini: ${proposal.status}.`,
+      "Proposal sedang menunggu perbaikan dari dosen — nilai ulang setelah proposal disubmit kembali.",
       400,
     );
   }
@@ -2352,26 +2564,26 @@ export const evaluateProposal = async (
     score_luaran: input.score_luaran,
   });
 
-  // Determine proposal status based on decision
-  // Revisi tetap langsung ke REVISION (loop revisi dosen).
-  // APPROVED = rekomendasi "Layak Didanai" → menunggu keputusan akhir Ketua LPPM.
-  // REJECTED = "Tidak Layak Didanai" → keputusan final reviewer (langsung ditolak).
-  const getProposalStatusFromDecision = (decision: string | null | undefined): ProposalStatus => {
-    if (!decision) return ProposalStatus.UNDER_REVIEW;
-    
-    if (decision === "APPROVED") {
-      return ProposalStatus.REVIEW_DONE;
-    } else if (decision === "REJECTED") {
-      return ProposalStatus.REJECTED;
-    } else if (decision === "REVISION_MINOR" || decision === "REVISION_MAJOR") {
-      return ProposalStatus.REVISION;
-    }
-    return ProposalStatus.UNDER_REVIEW;
-  };
+  // Review paralel: keputusan final menulis SISI review, bukan status
+  // langsung. APPROVED = "Layak Didanai" (status REVIEW_DONE hanya bila
+  // administrasi sudah LOLOS — selainnya menunggu); REJECTED = terminal;
+  // REVISION_* = loop revisi dosen; tanpa decision sisi tidak berubah
+  // (hanya skor yang tersimpan).
+  const reviewSideBaru: ReviewSide =
+    input.decision === "APPROVED"
+      ? ReviewSide.APPROVED
+      : input.decision === "REJECTED"
+        ? ReviewSide.REJECTED
+        : input.decision === "REVISION_MINOR" ||
+            input.decision === "REVISION_MAJOR"
+          ? ReviewSide.REVISION
+          : proposal.review_side;
 
-  const newProposalStatus = input.decision
-    ? getProposalStatusFromDecision(input.decision as string)
-    : ProposalStatus.UNDER_REVIEW;
+  const statusBaru = resolveProposalStatus({
+    adminSide: proposal.admin_side,
+    reviewSide: reviewSideBaru,
+    hasReviewer: true,
+  });
 
   const result = await prisma.$transaction(async (tx) => {
     const reviewData: Prisma.ProposalReviewsUncheckedCreateInput = {
@@ -2408,7 +2620,8 @@ export const evaluateProposal = async (
     const updatedProposal = await tx.proposals.update({
       where: { id: proposalId },
       data: {
-        status: newProposalStatus,
+        status: statusBaru,
+        review_side: reviewSideBaru,
       },
     });
 
@@ -2416,16 +2629,21 @@ export const evaluateProposal = async (
     let notifTitle = "Proposal Sudah Direview";
     let notifMessage = `Proposal "${proposal.title}" telah direview reviewer dengan hasil ${input.decision ?? "PENDING"}.`;
 
-    if (newProposalStatus === ProposalStatus.REVIEW_DONE) {
+    if (statusBaru === ProposalStatus.REVIEW_DONE) {
       notifTitle = "Review Selesai — Menunggu Keputusan";
       notifMessage = `Proposal "${proposal.title}" telah direview dan direkomendasikan LAYAK DIDANAI. Keputusan akhir (diterima/tidak) menunggu persetujuan Ketua LPPM.`;
-    } else if (input.decision === "REJECTED" || newProposalStatus === ProposalStatus.REJECTED) {
+    } else if (input.decision === "REJECTED" || statusBaru === ProposalStatus.REJECTED) {
       notifTitle = "Proposal Ditolak";
       notifMessage = `Maaf, Proposal "${proposal.title}" telah ditolak oleh reviewer karena tidak layak didanai.`;
     } else if (input.decision === "REVISION_MINOR" || input.decision === "REVISION_MAJOR") {
       notifTitle = "Proposal Perlu Revisi";
       const revisionType = input.decision === "REVISION_MINOR" ? "kecil" : "besar";
       notifMessage = `Proposal "${proposal.title}" perlu revisi ${revisionType}. Silakan perbaiki sesuai dengan catatan reviewer.`;
+    } else if (reviewSideBaru === ReviewSide.APPROVED) {
+      // Review paralel: reviewer sudah APPROVED tapi administrasi belum LOLOS
+      // → dosen menunggu verifikasi administrasi (keputusan review bertahan).
+      notifTitle = "Review Selesai — Menunggu Verifikasi Administrasi";
+      notifMessage = `Proposal "${proposal.title}" telah direview dan direkomendasikan LAYAK DIDANAI. Menunggu verifikasi administrasi selesai sebelum diteruskan ke Ketua LPPM.`;
     }
 
     await tx.notifications.create({
@@ -2500,11 +2718,23 @@ export const getAdminVerificationChecklist = async () => {
   }));
 };
 
-/** Proposal yang boleh masuk antrean verifikasi administrasi. */
-const ADMIN_QUEUE_STATUSES: ProposalStatus[] = [
-  ProposalStatus.SUBMITTED,
-  ProposalStatus.ADMIN_REVISION,
-];
+/**
+ * Filter antrean verifikasi administrasi (review paralel): sisi administrasi
+ * belum final (PENDING/NEEDS_RESUBMIT) dan proposal tidak terminal.
+ * Menggantikan ADMIN_QUEUE_STATUSES — proposal berstatus REVISION kini juga
+ * masuk antrean: verifikator bekerja paralel dengan review ilmiah, dan
+ * status UNDER_REVIEW/REVIEW_DONE/ADMIN_VERIFIED tersaring lewat sisi LOLOS.
+ */
+const adminQueueWhere: Prisma.proposalsWhereInput = {
+  admin_side: { in: [AdminSide.PENDING, AdminSide.NEEDS_RESUBMIT] },
+  status: {
+    notIn: [
+      ProposalStatus.DRAFT,
+      ProposalStatus.ACCEPTED,
+      ProposalStatus.REJECTED,
+    ],
+  },
+};
 
 const adminQueueSelect = {
   id: true,
@@ -2513,6 +2743,8 @@ const adminQueueSelect = {
   faculty: true,
   funding_request_amount: true,
   status: true,
+  admin_side: true,
+  review_side: true,
   skema: true,
   proposal_file_path: true,
   rab_file_path: true,
@@ -2551,9 +2783,7 @@ export const getAdminVerificationQueue = async ({
   const skip = (page - 1) * PROPOSALS_PER_PAGE;
   const skemaFilterNormalized = await normalizeSkemaSearch(skema);
 
-  const andFilters: Prisma.proposalsWhereInput[] = [
-    { status: { in: ADMIN_QUEUE_STATUSES } },
-  ];
+  const andFilters: Prisma.proposalsWhereInput[] = [adminQueueWhere];
 
   if (skemaFilterNormalized) {
     andFilters.push({ skema: skemaFilterNormalized });
@@ -2626,16 +2856,16 @@ export const getAdminVerificationStats = async (userId: number) => {
 
   const [antrean, belumDiklaim, diklaimSaya, revisi, lolosHariIni, totalLolos] =
     await prisma.$transaction([
-      prisma.proposals.count({ where: { status: { in: ADMIN_QUEUE_STATUSES } } }),
+      prisma.proposals.count({ where: adminQueueWhere }),
       prisma.proposals.count({
         where: {
-          status: { in: ADMIN_QUEUE_STATUSES },
+          ...adminQueueWhere,
           admin_verifier_id: null,
         },
       }),
       prisma.proposals.count({
         where: {
-          status: { in: ADMIN_QUEUE_STATUSES },
+          ...adminQueueWhere,
           admin_verifier_id: userId,
         },
       }),
@@ -2713,6 +2943,8 @@ const assertVerifiableProposal = async (proposalId: number) => {
       lead_researcher_id: true,
       admin_verifier_id: true,
       admin_claimed_at: true,
+      admin_side: true,
+      review_side: true,
     },
   });
 
@@ -2720,7 +2952,22 @@ const assertVerifiableProposal = async (proposalId: number) => {
     throw new HttpError("Proposal tidak ditemukan.", 404);
   }
 
-  if (!ADMIN_QUEUE_STATUSES.includes(proposal.status)) {
+  // Review paralel: verifikator boleh memeriksa selama sisi administrasi
+  // belum final dan proposal tidak terminal. Guard lama berbasis
+  // ADMIN_QUEUE_STATUSES diganti guard sisi — proposal berstatus REVISION
+  // bisa diperiksa paralel dengan review ilmiah; proposal yang sudah LOLOS
+  // tidak diminta cek ulang (kecuali dicabut via revoke).
+  if (proposal.admin_side === AdminSide.LOLOS) {
+    throw new HttpError(
+      "Proposal sudah lolos verifikasi administrasi — tidak perlu diperiksa ulang.",
+      409,
+    );
+  }
+  if (
+    proposal.status === ProposalStatus.DRAFT ||
+    proposal.status === ProposalStatus.ACCEPTED ||
+    proposal.status === ProposalStatus.REJECTED
+  ) {
     throw new HttpError(
       `Proposal tidak berada di antrean verifikasi administrasi (status: ${proposal.status}).`,
       409,
@@ -2863,12 +3110,12 @@ export const submitAdminVerification = async (
   //   dosen resubmit.
   // - LOLOS: penugasan jadi jejak "siapa yang memeriksa"; bila proposal
   //   ditarik kembali (revoke), verifikator yang sama yang mengecek lagi.
-  const newStatus =
+  // Review paralel: TOLAK TIDAK terminal — sama seperti REVISI, TOLAK hanya
+  // menyuruh dosen resubmit (keputusan #1/#2). LOLOS = sisi final.
+  const adminSideBaru: AdminSide =
     input.keputusan === "LOLOS"
-      ? ProposalStatus.ADMIN_VERIFIED
-      : input.keputusan === "REVISI"
-        ? ProposalStatus.ADMIN_REVISION
-        : ProposalStatus.REJECTED;
+      ? AdminSide.LOLOS
+      : AdminSide.NEEDS_RESUBMIT;
 
   const decision =
     input.keputusan === "LOLOS"
@@ -2881,7 +3128,7 @@ export const submitAdminVerification = async (
     input.keputusan === "LOLOS"
       ? {
           title: "Proposal Lolos Verifikasi Administrasi",
-          message: `Proposal "${proposal.title}" lolos verifikasi administrasi LPPM dan akan diteruskan ke tahap penugasan reviewer.`,
+          message: `Proposal "${proposal.title}" lolos verifikasi administrasi LPPM.`,
         }
       : input.keputusan === "REVISI"
         ? {
@@ -2890,28 +3137,28 @@ export const submitAdminVerification = async (
           }
         : {
             title: "Proposal Ditolak (Administrasi)",
-            message: `Mohon maaf, proposal "${proposal.title}" tidak lolos verifikasi administrasi. Alasan: ${catatan}`,
+            message: `Proposal "${proposal.title}" ditolak pada verifikasi administrasi dan dikembalikan untuk diperbaiki. Alasan: ${catatan} Silakan perbaiki berkas lalu submit ulang.`,
           };
 
   const updated = await prisma.$transaction(async (tx) => {
-    // LOLOS dengan reviewer SUDAH terplot (plotting terpadu di SUBMITTED)
-    // → langsung UNDER_REVIEW, gate tetap berurutan: administrasi sudah
-    // lolos jadi reviewer ilmiah boleh mulai menilai.
-    let statusAkhir: ProposalStatus = newStatus;
-    if (input.keputusan === "LOLOS") {
-      const sudahTerplot = await tx.proposalReviewers.findFirst({
-        where: { proposal_id: proposalId },
-        select: { id: true },
-      });
-      if (sudahTerplot) {
-        statusAkhir = ProposalStatus.UNDER_REVIEW;
-      }
-    }
+    // Review paralel: status agregat diturunkan dari kombinasi keputusan
+    // administrasi × review ilmiah (resolveProposalStatus). LOLOS + reviewer
+    // sudah terplot + review belum final → UNDER_REVIEW; LOLOS + review
+    // APPROVED → REVIEW_DONE; REVISI/TOLAK → ADMIN_REVISION (tunggu resubmit).
+    const sudahTerplot = await tx.proposalReviewers.findFirst({
+      where: { proposal_id: proposalId },
+      select: { id: true },
+    });
 
     const result = await tx.proposals.update({
       where: { id: proposalId },
       data: {
-        status: statusAkhir,
+        status: resolveProposalStatus({
+          adminSide: adminSideBaru,
+          reviewSide: proposal.review_side,
+          hasReviewer: Boolean(sudahTerplot),
+        }),
+        admin_side: adminSideBaru,
         // Penugasan tetap melekat; hanya klaim yang dilepas agar
         // siklus berikutnya (revisi/resubmit) harus klaim ulang.
         admin_claimed_at: null,
@@ -2953,7 +3200,7 @@ export const submitAdminVerification = async (
       ? "Proposal lolos verifikasi administrasi."
       : input.keputusan === "REVISI"
         ? "Proposal dikembalikan untuk revisi administrasi."
-        : "Proposal ditolak pada tahap administrasi.";
+        : "Proposal ditolak pada tahap administrasi — dosen diminta memperbaiki dan submit ulang.";
 
   return {
     message: pesan,
@@ -2965,7 +3212,7 @@ export const submitAdminVerification = async (
   };
 };
 
-/** Tarik kembali proposal yang sudah ADMIN_VERIFIED — hanya Ketua LPPM. */
+/** Tarik kembali keputusan LOLOS verifikasi administrasi — hanya Ketua LPPM. */
 export const revokeAdminVerification = async (
   proposalId: number,
   userId: number,
@@ -2978,6 +3225,8 @@ export const revokeAdminVerification = async (
       title: true,
       status: true,
       lead_researcher_id: true,
+      admin_side: true,
+      review_side: true,
     },
   });
 
@@ -2985,9 +3234,21 @@ export const revokeAdminVerification = async (
     throw new HttpError("Proposal tidak ditemukan.", 404);
   }
 
-  if (proposal.status !== ProposalStatus.ADMIN_VERIFIED) {
+  // Review paralel: penarikan berlaku selama sisi administrasi masih LOLOS
+  // dan proposal tidak terminal — bisa dari UNDER_REVIEW maupun REVIEW_DONE.
+  // Hasil review ilmiah TIDAK disentuh; hanya administrasi yang dibuka lagi.
+  if (proposal.admin_side !== AdminSide.LOLOS) {
     throw new HttpError(
-      `Penarikan hanya berlaku untuk proposal berstatus ADMIN_VERIFIED (sekarang: ${proposal.status}).`,
+      `Penarikan hanya berlaku untuk proposal yang sudah lolos verifikasi administrasi (sekarang: ${proposal.status}).`,
+      409,
+    );
+  }
+  if (
+    proposal.status === ProposalStatus.ACCEPTED ||
+    proposal.status === ProposalStatus.REJECTED
+  ) {
+    throw new HttpError(
+      "Proposal sudah mendapatkan keputusan final — verifikasi tidak dapat ditarik.",
       409,
     );
   }
@@ -2998,7 +3259,16 @@ export const revokeAdminVerification = async (
     const result = await tx.proposals.update({
       where: { id: proposalId },
       data: {
-        status: ProposalStatus.SUBMITTED,
+        // Sisi administrasi kembali menunggu pemeriksaan; sisi review
+        // ilmiah tidak disentuh (keputusan reviewer tetap bertahan).
+        // hasReviewer tidak relevan di sini: admin PENDING selalu jatuh ke
+        // SUBMITTED/REVISION/REJECTED tanpa memandang ada-tidaknya reviewer.
+        admin_side: AdminSide.PENDING,
+        status: resolveProposalStatus({
+          adminSide: AdminSide.PENDING,
+          reviewSide: proposal.review_side,
+          hasReviewer: false,
+        }),
         // Penugasan verifikator MELEKAT — hanya klaim yang dilepas,
         // jadi verifikator yang sama mengecek ulang proposal ini.
         admin_claimed_at: null,
