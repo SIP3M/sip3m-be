@@ -29,6 +29,30 @@ enum ProposalStatus {
   REJECTED
 }
 
+// Sisi keputusan verifikasi administrasi (review paralel).
+// PENDING        = belum ada keputusan ATAU menunggu resubmit setelah keputusan
+//                  dikonsumsi (dosen sudah memperbarui berkas).
+// NEEDS_RESUBMIT = keputusan REVISI/TOLAK aktif — menunggu dosen resubmit.
+// LOLOS          = final; tidak diminta cek ulang (hanya bisa dicabut via revoke).
+enum AdminSide {
+  PENDING
+  NEEDS_RESUBMIT
+  LOLOS
+}
+
+// Sisi keputusan review ilmiah (review paralel).
+// PENDING   = belum ada keputusan final ATAU review terakhir sudah basi
+//             (dosen resubmit setelah review REVISION_*).
+// REVISION  = reviewer minta revisi — menunggu dosen.
+// APPROVED  = final; bertahan lintas resubmit administrasi.
+// REJECTED  = final; men-dominasi status menjadi REJECTED.
+enum ReviewSide {
+  PENDING
+  REVISION
+  APPROVED
+  REJECTED
+}
+
 enum ReviewDecision {
   APPROVED
   REJECTED
@@ -152,6 +176,12 @@ model proposals {
   admin_claimed_at   DateTime?
   admin_verifier     users?                      @relation("ProposalAdminVerifier", fields: [admin_verifier_id], references: [id])
   adminVerifications ProposalAdminVerifications[]
+
+  // Review paralel: dua keputusan independen (verifikasi administrasi ×
+  // review ilmiah). Field `status` adalah agregat yang diturunkan dari
+  // kedua sisi ini oleh resolveProposalStatus() — jangan diubah manual.
+  admin_side  AdminSide  @default(PENDING)
+  review_side ReviewSide @default(PENDING)
 
   @@index([lead_researcher_id])
   @@index([admin_verifier_id])
