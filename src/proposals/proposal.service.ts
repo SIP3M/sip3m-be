@@ -832,10 +832,18 @@ export const getProposalById = async (
         select: {
           id: true,
           status: true,
+          decision: true,
           kekuatan_proposal: true,
           kelemahan_proposal: true,
           rekomendasi_akhir: true,
           notes: true,
+          // Catatan revisi per aspek — untuk popup catatan perbaikan (dosen)
+          catatan_perumusan: true,
+          catatan_tinjauan: true,
+          catatan_metode: true,
+          catatan_anggaran: true,
+          catatan_luaran: true,
+          revision_deadline: true,
           created_at: true,
           reviewer: {
             select: { name: true },
