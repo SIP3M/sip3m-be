@@ -354,13 +354,11 @@ export const plottingSchema = z
       .int("reviewerId harus berupa bilangan bulat.")
       .positive("reviewerId harus lebih besar dari 0.")
       .optional(),
-    // number = tugaskan; null = bersihkan (kembali ke antrean klaim bebas);
-    // tidak dikirim = tidak disentuh.
+    // Wajib berupa ID user valid saat dikirim (penugasan tidak bisa dihapus ke null).
     adminVerifierId: z
       .number({ message: "adminVerifierId harus berupa angka." })
       .int("adminVerifierId harus berupa bilangan bulat.")
       .positive("adminVerifierId harus lebih besar dari 0.")
-      .nullable()
       .optional(),
   })
   .refine((d) => d.reviewerId !== undefined || d.adminVerifierId !== undefined, {
@@ -368,14 +366,13 @@ export const plottingSchema = z
     path: ["reviewerId"],
   });
 
-// Set / ganti / bersihkan penugasan verifikator administrasi
+// Set / ganti penugasan verifikator administrasi
 // (PUT /proposals/:id/admin-verifier) — tanpa menyentuh reviewer.
 export const setAdminVerifierSchema = z.object({
   verifierId: z
     .number({ message: "verifierId harus berupa angka." })
     .int("verifierId harus berupa bilangan bulat.")
-    .positive("verifierId harus lebih besar dari 0.")
-    .nullable(),
+    .positive("verifierId harus lebih besar dari 0."),
 });
 
 export type AssignManualReviewerInput = z.infer<
@@ -521,7 +518,6 @@ export const adminVerificationQueueQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   search: z.string().trim().optional(),
   skema: z.string().trim().optional(),
-  admin_status: z.enum(["unclaimed", "mine", "all"]).optional(),
 });
 
 export const adminVerificationDecisionSchema = z.object({
