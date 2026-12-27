@@ -27,8 +27,6 @@ import {
   getAdminVerificationChecklistController,
   getAdminVerificationStatsController,
   getAdminVerificationHistoryController,
-  claimAdminVerificationController,
-  releaseAdminVerificationClaimController,
   submitAdminVerificationController,
   revokeAdminVerificationController,
 } from "./proposal.controller";
@@ -65,20 +63,6 @@ router.get(
   authMiddleware,
   requirePermission(PERMISSIONS.PROPOSAL_VERIFIKASI_ADMINISTRASI),
   getAdminVerificationHistoryController,
-);
-
-router.post(
-  "/proposals/:id/admin-verification/claim",
-  authMiddleware,
-  requirePermission(PERMISSIONS.PROPOSAL_VERIFIKASI_ADMINISTRASI),
-  claimAdminVerificationController,
-);
-
-router.delete(
-  "/proposals/:id/admin-verification/claim",
-  authMiddleware,
-  requirePermission(PERMISSIONS.PROPOSAL_VERIFIKASI_ADMINISTRASI),
-  releaseAdminVerificationClaimController,
 );
 
 router.post(
@@ -217,9 +201,7 @@ router.post(
 );
 
 // Admin/Staff LPPM: PLOTTING TERPADU — reviewer ilmiah DAN/ATAU
-// verifikator administrasi dalam satu transaksi. Berlaku di status
-// SUBMITTED / ADMIN_REVISION / ADMIN_VERIFIED (penugasan bisa dilakukan
-// sebelum verifikasi administrasi selesai).
+// verifikator administrasi dalam satu transaksi.
 router.post(
   "/proposals/:id/plotting",
   authMiddleware,
@@ -228,8 +210,7 @@ router.post(
   plottingController,
 );
 
-// Admin/Staff LPPM: Set / ganti / bersihkan penugasan verifikator
-// administrasi saja (verifierId: null → kembali ke antrean klaim bebas).
+// Admin/Staff LPPM: Set / ganti penugasan verifikator administrasi saja.
 router.put(
   "/proposals/:id/admin-verifier",
   authMiddleware,

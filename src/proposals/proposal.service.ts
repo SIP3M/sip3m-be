@@ -70,9 +70,10 @@ const maskProposalForBlind = <T extends object>(row: T): T => {
  *
  * Urutan aturan:
  * 1. REJECTED dari reviewer internal men-dominasi (terminal).
- * 2. Administrasi minta resubmit (REVISI/TOLAK) → ADMIN_REVISION.
- * 3. Reviewer minta revisi → REVISION.
- * 4. Keduanya final (LOLOS + APPROVED) → REVIEW_DONE (menunggu Ketua).
+ * 2. Reviewer APPROVED → REVIEW_DONE (langsung siap diputus Ketua LPPM,
+ *    tanpa menunggu administrasi LOLOS; administrasi tetap berjalan paralel).
+ * 3. Administrasi minta resubmit (REVISI/TOLAK) → ADMIN_REVISION.
+ * 4. Reviewer minta revisi → REVISION.
  * 5. Administrasi LOLOS, review belum final → UNDER_REVIEW
  *    (atau ADMIN_VERIFIED bila reviewer belum terplot — menunggu plotting).
  * 6. Selebihnya (administrasi belum keputusan) → SUBMITTED.
@@ -88,17 +89,56 @@ const resolveProposalStatus = (input: {
   const { adminSide, reviewSide, hasReviewer } = input;
 
   if (reviewSide === ReviewSide.REJECTED) return ProposalStatus.REJECTED;
+  if (reviewSide === ReviewSide.APPROVED) return ProposalStatus.REVIEW_DONE;
   if (adminSide === AdminSide.NEEDS_RESUBMIT)
     return ProposalStatus.ADMIN_REVISION;
   if (reviewSide === ReviewSide.REVISION) return ProposalStatus.REVISION;
-  if (adminSide === AdminSide.LOLOS && reviewSide === ReviewSide.APPROVED)
-    return ProposalStatus.REVIEW_DONE;
   if (adminSide === AdminSide.LOLOS)
     return hasReviewer
       ? ProposalStatus.UNDER_REVIEW
       : ProposalStatus.ADMIN_VERIFIED;
   return ProposalStatus.SUBMITTED;
 };
+
+/**
+ * Dosen boleh mengedit/submit ulang saat proposal masih DRAFT atau sedang
+ * diminta revisi pada salah satu sisi (termasuk jika status agregat sudah
+ * REVIEW_DONE karena reviewer APPROVED, selama belum diputus final).
+ */
+const canDosenEditOrSubmit = (proposal: {
+  status: ProposalStatus;
+  admin_side: AdminSide;
+  review_side: ReviewSide;
+}): boolean => {
+  if (
+    proposal.status === ProposalStatus.ACCEPTED ||
+    proposal.status === ProposalStatus.REJECTED
+  ) {
+    return false;
+  }
+  return (
+    proposal.status === ProposalStatus.DRAFT ||
+    proposal.status === ProposalStatus.REVISION ||
+    proposal.status === ProposalStatus.ADMIN_REVISION ||
+    proposal.admin_side === AdminSide.NEEDS_RESUBMIT ||
+    proposal.review_side === ReviewSide.REVISION
+  );
+};
+
+/** Konsumsi sisi yang menunggu perbaikan dosen saat submit/resubmit. */
+const consumeResubmitSides = (proposal: {
+  admin_side: AdminSide;
+  review_side: ReviewSide;
+}) => ({
+  adminSideBaru:
+    proposal.admin_side === AdminSide.NEEDS_RESUBMIT
+      ? AdminSide.PENDING
+      : proposal.admin_side,
+  reviewSideBaru:
+    proposal.review_side === ReviewSide.REVISION
+      ? ReviewSide.PENDING
+      : proposal.review_side,
+});
 
 /** True bila role tersebut tidak boleh melihat identitas (buta identitas). */
 export const isBlindRole = (role: string | undefined): boolean =>
@@ -457,9 +497,8 @@ export const getAllProposals = async ({
           orderBy: { created_at: "desc" },
           take: 1,
         },
-        // Status klaim verifikasi administrasi (pool bersama)
+        // Penugasan verifikator administrasi
         admin_verifier_id: true,
-        admin_claimed_at: true,
         admin_verifier: {
           select: { id: true, name: true },
         },
@@ -857,9 +896,8 @@ export const getProposalById = async (
         },
         orderBy: { created_at: "desc" }, // Ambil revisi yang paling baru di urutan teratas
       },
-      // Verifikasi administrasi: klaim aktif + riwayat keputusan
+      // Verifikasi administrasi: penugasan verifikator + riwayat keputusan
       admin_verifier_id: true,
-      admin_claimed_at: true,
       admin_verifier: {
         select: { id: true, name: true },
       },
@@ -907,26 +945,35 @@ export const editProposal = async (
     );
   }
 
-  // === PERUBAHAN 1: Izinkan edit untuk DRAFT dan REVISION ===
-  if (
-    existingProposal.status !== ProposalStatus.DRAFT &&
-    existingProposal.status !== ProposalStatus.REVISION &&
-    existingProposal.status !== ProposalStatus.ADMIN_REVISION
-  ) {
+  if (!canDosenEditOrSubmit(existingProposal)) {
     throw new HttpError(
-      "Hanya proposal berstatus DRAFT, REVISION, atau ADMIN_REVISION yang dapat diedit.",
+      "Proposal hanya dapat diedit saat berstatus DRAFT atau sedang dalam tahap revisi (administrasi/reviewer).",
       400,
     );
   }
 
-  // === PERUBAHAN 2: Perbaiki logika penentuan status ===
-  // Jika input.is_draft bernilai true (hanya simpan/edit, tidak submit),
-  // maka statusnya tetap menggunakan status yang sekarang (DRAFT atau REVISION).
-  // Jika bernilai false (tombol submit ditekan), ubah menjadi SUBMITTED.
   const isDraft = input.is_draft ?? true;
+  const { adminSideBaru, reviewSideBaru } = isDraft
+    ? {
+        adminSideBaru: existingProposal.admin_side,
+        reviewSideBaru: existingProposal.review_side,
+      }
+    : consumeResubmitSides(existingProposal);
+
+  const sudahTerplot = !isDraft
+    ? await prisma.proposalReviewers.findFirst({
+        where: { proposal_id: proposalId },
+        select: { id: true },
+      })
+    : null;
+
   const newStatus = isDraft
     ? existingProposal.status
-    : ProposalStatus.SUBMITTED;
+    : resolveProposalStatus({
+        adminSide: adminSideBaru,
+        reviewSide: reviewSideBaru,
+        hasReviewer: Boolean(sudahTerplot),
+      });
 
   // === Validasi anti-double untuk edit: gabungkan existing + input agar partial update tetap ke-detect ===
   {
@@ -1038,6 +1085,8 @@ export const editProposal = async (
           }),
           ...(input.instansi !== undefined && { instansi: input.instansi }),
           status: newStatus,
+          admin_side: adminSideBaru,
+          review_side: reviewSideBaru,
           proposal_file_path:
             proposalFilePath || existingProposal.proposal_file_path,
           rab_file_path: rabFilePath || existingProposal.rab_file_path,
@@ -1128,13 +1177,9 @@ export const submitProposal = async (proposalId: number, userId: number) => {
     );
   }
 
-  if (
-    proposal.status !== ProposalStatus.DRAFT &&
-    proposal.status !== ProposalStatus.REVISION &&
-    proposal.status !== ProposalStatus.ADMIN_REVISION
-  ) {
+  if (!canDosenEditOrSubmit(proposal)) {
     throw new HttpError(
-      "Hanya proposal berstatus DRAFT, REVISION, atau ADMIN_REVISION yang dapat disubmit.",
+      "Proposal hanya dapat disubmit saat berstatus DRAFT atau sedang dalam tahap revisi (administrasi/reviewer).",
       400,
     );
   }
@@ -1161,19 +1206,7 @@ export const submitProposal = async (proposalId: number, userId: number) => {
     );
   }
 
-  // Review paralel: resubmit mengkonsumsi keputusan yang MENUNGGU dosen —
-  // admin_side NEEDS_RESUBMIT → PENDING (verifikator memeriksa ulang) dan
-  // review_side REVISION → PENDING (reviewer menilai ulang). Sisi yang sudah
-  // final (admin LOLOS / reviewer APPROVED) TIDAK disentuh — keputusannya
-  // bertahan, sesuai aturan simetris.
-  const adminSideBaru =
-    proposal.admin_side === AdminSide.NEEDS_RESUBMIT
-      ? AdminSide.PENDING
-      : proposal.admin_side;
-  const reviewSideBaru =
-    proposal.review_side === ReviewSide.REVISION
-      ? ReviewSide.PENDING
-      : proposal.review_side;
+  const { adminSideBaru, reviewSideBaru } = consumeResubmitSides(proposal);
 
   const sudahTerplot = await prisma.proposalReviewers.findFirst({
     where: { proposal_id: proposalId },
@@ -1599,25 +1632,15 @@ const PLOTTING_STATUSES: ProposalStatus[] = [
  * PLOTTING TERPADU — satu transaksi untuk menugaskan reviewer ilmiah
  * DAN/ATAU verifikator administrasi pada satu proposal.
  *
- * - `reviewerId`            : assign reviewer (409 bila sudah terplot).
- * - `adminVerifierId`       : number = tugaskan; null = bersihkan (kembali
- *                             ke antrean klaim bebas); undefined = tidak
- *                             disentuh.
+ * - `reviewerId`      : assign reviewer (409 bila sudah terplot).
+ * - `adminVerifierId` : number = tugaskan verifikator administrasi (wajib
+ *                       lewat plotting; tidak bisa di-clear ke null).
  * - Minimal satu terisi (400).
- * - Berlaku di status SUBMITTED / ADMIN_REVISION / REVISION /
- *   ADMIN_VERIFIED — penugasan bisa dilakukan SEBELUM verifikasi
- *   administrasi selesai (plotting paralel), bahkan saat dosen sedang
- *   mengerjakan revisi ilmiah.
- * - Status diturunkan dari sisi keputusan (resolveProposalStatus): plot
- *   reviewer saat administrasi sudah LOLOS langsung mendorong UNDER_REVIEW
- *   (atau REVIEW_DONE bila review sudah APPROVED). Selain itu status tetap.
- * - Bila hanya verifikator yang dipilih (tanpa reviewer), proposal tetap
- *   di antrean — jatuh ke sistem klaim bebas bila adminVerifierId null.
  */
 export const assignReviewerManualService = async (
   proposalId: number,
   reviewerId?: number,
-  adminVerifierId?: number | null,
+  adminVerifierId?: number,
 ) => {
   if (reviewerId === undefined && adminVerifierId === undefined) {
     throw new HttpError(
@@ -1639,7 +1662,6 @@ export const assignReviewerManualService = async (
       dosen_terlibat: true,
       nama_anggota: true,
       admin_verifier_id: true,
-      admin_claimed_at: true,
     },
   });
 
@@ -1660,13 +1682,31 @@ export const assignReviewerManualService = async (
         409,
       );
     }
+    if (!PLOTTING_STATUSES.includes(proposal.status)) {
+      throw new HttpError(
+        `Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
+        409,
+      );
+    }
   }
 
-  if (!PLOTTING_STATUSES.includes(proposal.status)) {
-    throw new HttpError(
-      `Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
-      409,
-    );
+  if (adminVerifierId !== undefined) {
+    if (
+      proposal.status === ProposalStatus.DRAFT ||
+      proposal.status === ProposalStatus.ACCEPTED ||
+      proposal.status === ProposalStatus.REJECTED
+    ) {
+      throw new HttpError(
+        `Penugasan verifikator tidak bisa dilakukan pada status ${proposal.status}.`,
+        409,
+      );
+    }
+    if (proposal.admin_side === AdminSide.LOLOS) {
+      throw new HttpError(
+        "Proposal sudah lolos verifikasi administrasi — penugasan verifikator tidak perlu diubah.",
+        409,
+      );
+    }
   }
 
   // Validasi reviewer ilmiah (opsional).
@@ -1712,23 +1752,11 @@ export const assignReviewerManualService = async (
 
   // Validasi verifikator administrasi (opsional).
   let adminVerifier: { id: number; name: string } | null = null;
-  if (adminVerifierId !== undefined && adminVerifierId !== null) {
+  if (adminVerifierId !== undefined) {
     adminVerifier = await assertAssignableAdminVerifier(
       proposal,
       adminVerifierId,
     );
-
-    // Tidak boleh menarik pekerjaan yang sedang dikerjakan verifikator lain.
-    if (
-      proposal.admin_claimed_at &&
-      proposal.admin_verifier_id &&
-      proposal.admin_verifier_id !== adminVerifier.id
-    ) {
-      throw new HttpError(
-        "Proposal sedang dikerjakan verifikator lain — tunggu hingga selesai sebelum mengganti penugasan.",
-        409,
-      );
-    }
   }
 
   // Review paralel: status diturunkan dari sisi keputusan — plot reviewer
@@ -1767,11 +1795,7 @@ export const assignReviewerManualService = async (
     if (adminVerifierId !== undefined) {
       await tx.proposals.update({
         where: { id: proposalId },
-        data: {
-          admin_verifier_id: adminVerifierId,
-          // (Re)mulai siklus verifikasi: penugasan baru belum dikerjakan.
-          ...(adminVerifierId !== null ? { admin_claimed_at: null } : {}),
-        },
+        data: { admin_verifier_id: adminVerifierId },
       });
     }
 
@@ -1797,7 +1821,7 @@ export const assignReviewerManualService = async (
       notifications.push({
         user_id: adminVerifier.id,
         title: "Penugasan Verifikasi Administrasi",
-        message: `Admin LPPM menugaskan Anda memeriksa verifikasi administrasi proposal "${proposal.title}". Klaim proposal ini untuk mulai memeriksa.`,
+        message: `Admin LPPM menugaskan Anda memeriksa verifikasi administrasi proposal "${proposal.title}". Silakan periksa melalui menu Antrean Verifikasi.`,
       });
     }
     if (statusBerubah && statusBaru === ProposalStatus.UNDER_REVIEW) {
@@ -1826,8 +1850,8 @@ export const assignReviewerManualService = async (
       `${parts.join(" dan ")} ditugaskan ke proposal "${proposal.title}".` +
       (statusBerubah
         ? ` Status proposal menjadi ${statusBaru}.`
-        : adminVerifierId !== null && reviewer === null
-          ? " Penugasan verifikator tersimpan — proposal tetap di antrean verifikasi administrasi."
+        : adminVerifier !== null && reviewer === null
+          ? " Penugasan verifikator tersimpan di antrean verifikasi administrasi."
           : ""),
     data: {
       proposalId: proposal.id,
@@ -1845,13 +1869,8 @@ export const assignReviewerManualService = async (
             },
           }
         : {}),
-      ...(adminVerifierId !== undefined
-        ? {
-            adminVerifier:
-              adminVerifier !== null
-                ? { id: adminVerifier.id, name: adminVerifier.name }
-                : null,
-          }
+      ...(adminVerifier !== null
+        ? { adminVerifier: { id: adminVerifier.id, name: adminVerifier.name } }
         : {}),
     },
   };
@@ -2012,18 +2031,14 @@ export const reassignReviewerService = async (
 };
 
 /**
- * Set / ganti / BERSIHKAN penugasan verifikator administrasi (PUT
+ * Set / ganti penugasan verifikator administrasi (PUT
  * /proposals/:id/admin-verifier) — tanpa menyentuh reviewer.
  *
- * - `verifierId` number → tugaskan (menimpa penugasan lama).
- * - `verifierId` null   → bersihkan (kembali ke antrean klaim bebas).
- *
- * Berlaku di status SUBMITTED / ADMIN_REVISION / ADMIN_VERIFIED.
- * Tidak boleh menimpa penugasan yang SEDANG dikerjakan (claimed).
+ * Berlaku selama proposal non-terminal dan sisi administrasi belum LOLOS.
  */
 export const setAdminVerifierService = async (
   proposalId: number,
-  verifierId: number | null,
+  verifierId: number,
   userId: number,
 ) => {
   const proposal = await prisma.proposals.findUnique({
@@ -2032,11 +2047,11 @@ export const setAdminVerifierService = async (
       id: true,
       title: true,
       status: true,
+      admin_side: true,
       lead_researcher_id: true,
       dosen_terlibat: true,
       nama_anggota: true,
       admin_verifier_id: true,
-      admin_claimed_at: true,
     },
   });
 
@@ -2044,41 +2059,36 @@ export const setAdminVerifierService = async (
     throw new HttpError("Proposal tidak ditemukan.", 404);
   }
 
-  if (!PLOTTING_STATUSES.includes(proposal.status)) {
+  if (
+    proposal.status === ProposalStatus.DRAFT ||
+    proposal.status === ProposalStatus.ACCEPTED ||
+    proposal.status === ProposalStatus.REJECTED
+  ) {
     throw new HttpError(
-      `Penugasan verifikator hanya bisa diubah untuk status SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED. Status saat ini: ${proposal.status}.`,
+      `Penugasan verifikator tidak bisa diubah untuk status ${proposal.status}.`,
       409,
     );
   }
 
-  if (verifierId !== null) {
-    if (verifierId === proposal.admin_verifier_id) {
-      throw new HttpError(
-        "Verifikator tersebut sudah menjadi verifikator proposal ini.",
-        409,
-      );
-    }
-    // Penugasan lama sedang dikerjakan → jangan ditarik paksa.
-    if (proposal.admin_claimed_at && proposal.admin_verifier_id) {
-      throw new HttpError(
-        "Proposal sedang dikerjakan verifikator lain — tunggu hingga selesai sebelum mengganti penugasan.",
-        409,
-      );
-    }
-    await assertAssignableAdminVerifier(proposal, verifierId);
-  } else if (!proposal.admin_verifier_id) {
+  if (proposal.admin_side === AdminSide.LOLOS) {
     throw new HttpError(
-      "Proposal ini tidak memiliki penugasan verifikator untuk dilepas.",
+      "Proposal sudah lolos verifikasi administrasi — penugasan verifikator tidak perlu diubah.",
       409,
     );
   }
+
+  if (verifierId === proposal.admin_verifier_id) {
+    throw new HttpError(
+      "Verifikator tersebut sudah menjadi verifikator proposal ini.",
+      409,
+    );
+  }
+
+  await assertAssignableAdminVerifier(proposal, verifierId);
 
   const updated = await prisma.proposals.update({
     where: { id: proposalId },
-    data: {
-      admin_verifier_id: verifierId,
-      admin_claimed_at: null,
-    },
+    data: { admin_verifier_id: verifierId },
     select: {
       id: true,
       status: true,
@@ -2087,30 +2097,23 @@ export const setAdminVerifierService = async (
     },
   });
 
-  const verifierName =
-    verifierId !== null ? updated.admin_verifier?.name ?? null : null;
+  const verifierName = updated.admin_verifier?.name ?? "";
 
   void recordAudit({
     userId,
     modul: "Proposal",
-    aksi: verifierId !== null ? "ASSIGN_ADMIN_VERIFIER" : "CLEAR_ADMIN_VERIFIER",
+    aksi: "ASSIGN_ADMIN_VERIFIER",
     objek: `Penugasan verifikator administrasi proposal: ${proposal.title}`,
     objekId: proposalId,
     status: "SUCCESS",
   });
 
   return {
-    message:
-      verifierId !== null
-        ? `Proposal "${proposal.title}" ditugaskan ke verifikator "${verifierName}".`
-        : `Penugasan verifikator pada proposal "${proposal.title}" dibersihkan — kembali ke antrean klaim bebas.`,
+    message: `Proposal "${proposal.title}" ditugaskan ke verifikator "${verifierName}".`,
     data: {
       proposalId: proposal.id,
       status: updated.status,
-      adminVerifier:
-        verifierId !== null && verifierName !== null
-          ? { id: verifierId, name: verifierName }
-          : null,
+      adminVerifier: { id: verifierId, name: verifierName },
     },
   };
 };
@@ -2307,16 +2310,6 @@ export const autoAssignReviewerService = async (
             `Konflik kepentingan: "${fixedAdminVerifier.name}" tercatat sebagai anggota tim pada proposal ini.`,
           );
         }
-        // Jangan menarik pekerjaan yang sedang dikerjakan verifikator lain.
-        if (
-          proposal.admin_claimed_at &&
-          proposal.admin_verifier_id &&
-          proposal.admin_verifier_id !== fixedAdminVerifier.id
-        ) {
-          throw new Error(
-            `Proposal ID ${proposalId} sedang dikerjakan verifikator lain.`,
-          );
-        }
       }
 
       // 5. Eksekusi Database dalam Transaksi
@@ -2331,10 +2324,7 @@ export const autoAssignReviewerService = async (
         if (fixedAdminVerifier) {
           await tx.proposals.update({
             where: { id: proposalId },
-            data: {
-              admin_verifier_id: fixedAdminVerifier.id,
-              admin_claimed_at: null,
-            },
+            data: { admin_verifier_id: fixedAdminVerifier.id },
           });
         }
 
@@ -2370,7 +2360,7 @@ export const autoAssignReviewerService = async (
           notifications.push({
             user_id: fixedAdminVerifier.id,
             title: "Penugasan Verifikasi Administrasi",
-            message: `Admin LPPM menugaskan Anda memeriksa verifikasi administrasi proposal "${proposal.title}". Klaim proposal ini untuk mulai memeriksa.`,
+            message: `Admin LPPM menugaskan Anda memeriksa verifikasi administrasi proposal "${proposal.title}". Silakan periksa melalui menu Antrean Verifikasi.`,
           });
         }
         if (statusBerubah && statusBaru === ProposalStatus.UNDER_REVIEW) {
@@ -2653,11 +2643,6 @@ export const evaluateProposal = async (
       notifTitle = "Proposal Perlu Revisi";
       const revisionType = input.decision === "REVISION_MINOR" ? "kecil" : "besar";
       notifMessage = `Proposal "${proposal.title}" perlu revisi ${revisionType}. Silakan perbaiki sesuai dengan catatan reviewer.`;
-    } else if (reviewSideBaru === ReviewSide.APPROVED) {
-      // Review paralel: reviewer sudah APPROVED tapi administrasi belum LOLOS
-      // → dosen menunggu verifikasi administrasi (keputusan review bertahan).
-      notifTitle = "Review Selesai — Menunggu Verifikasi Administrasi";
-      notifMessage = `Proposal "${proposal.title}" telah direview dan direkomendasikan LAYAK DIDANAI. Menunggu verifikasi administrasi selesai sebelum diteruskan ke Ketua LPPM.`;
     }
 
     await tx.notifications.create({
@@ -2733,13 +2718,12 @@ export const getAdminVerificationChecklist = async () => {
 };
 
 /**
- * Filter antrean verifikasi administrasi (review paralel): sisi administrasi
- * belum final (PENDING/NEEDS_RESUBMIT) dan proposal tidak terminal.
- * Menggantikan ADMIN_QUEUE_STATUSES — proposal berstatus REVISION kini juga
- * masuk antrean: verifikator bekerja paralel dengan review ilmiah, dan
- * status UNDER_REVIEW/REVIEW_DONE/ADMIN_VERIFIED tersaring lewat sisi LOLOS.
+ * Filter antrean verifikasi administrasi (wajib plotting): proposal sudah
+ * ditugaskan ke verifikator (`admin_verifier_id` terisi), sisi administrasi
+ * belum final (PENDING/NEEDS_RESUBMIT), dan proposal belum terminal.
  */
 const adminQueueWhere: Prisma.proposalsWhereInput = {
+  admin_verifier_id: { not: null },
   admin_side: { in: [AdminSide.PENDING, AdminSide.NEEDS_RESUBMIT] },
   status: {
     notIn: [
@@ -2766,7 +2750,6 @@ const adminQueueSelect = {
   created_at: true,
   updated_at: true,
   admin_verifier_id: true,
-  admin_claimed_at: true,
   admin_verifier: { select: { id: true, name: true } },
   user: { select: { name: true, nidn_nip: true } },
   adminVerifications: {
@@ -2785,28 +2768,23 @@ export const getAdminVerificationQueue = async ({
   page,
   search,
   skema,
-  adminStatus,
   userId,
 }: {
   page: number;
   search?: string;
   skema?: string;
-  adminStatus?: "unclaimed" | "mine" | "all";
   userId: number;
 }) => {
   const skip = (page - 1) * PROPOSALS_PER_PAGE;
   const skemaFilterNormalized = await normalizeSkemaSearch(skema);
 
-  const andFilters: Prisma.proposalsWhereInput[] = [adminQueueWhere];
+  const andFilters: Prisma.proposalsWhereInput[] = [
+    adminQueueWhere,
+    { admin_verifier_id: userId },
+  ];
 
   if (skemaFilterNormalized) {
     andFilters.push({ skema: skemaFilterNormalized });
-  }
-
-  if (adminStatus === "unclaimed") {
-    andFilters.push({ admin_verifier_id: null });
-  } else if (adminStatus === "mine") {
-    andFilters.push({ admin_verifier_id: userId });
   }
 
   const orFilters: Prisma.proposalsWhereInput[] = [];
@@ -2850,7 +2828,6 @@ export const getAdminVerificationQueue = async ({
   const data = rawData.map(({ adminVerifications, ...proposal }) => ({
     ...proposal,
     latest_admin_verification: adminVerifications[0] ?? null,
-    claimed_by_me: proposal.admin_verifier_id === userId,
   }));
 
   return {
@@ -2868,39 +2845,34 @@ export const getAdminVerificationStats = async (userId: number) => {
   const startOfDay = new Date();
   startOfDay.setHours(0, 0, 0, 0);
 
-  const [antrean, belumDiklaim, diklaimSaya, revisi, lolosHariIni, totalLolos] =
-    await prisma.$transaction([
-      prisma.proposals.count({ where: adminQueueWhere }),
-      prisma.proposals.count({
-        where: {
-          ...adminQueueWhere,
-          admin_verifier_id: null,
-        },
-      }),
-      prisma.proposals.count({
-        where: {
-          ...adminQueueWhere,
-          admin_verifier_id: userId,
-        },
-      }),
-      prisma.proposals.count({
-        where: { status: ProposalStatus.ADMIN_REVISION },
-      }),
-      prisma.proposalAdminVerifications.count({
-        where: {
-          decision: AdminVerificationDecision.LOLOS,
-          created_at: { gte: startOfDay },
-        },
-      }),
-      prisma.proposalAdminVerifications.count({
-        where: { decision: AdminVerificationDecision.LOLOS },
-      }),
-    ]);
+  const [antrean, revisi, lolosHariIni, totalLolos] = await prisma.$transaction([
+    prisma.proposals.count({
+      where: { ...adminQueueWhere, admin_verifier_id: userId },
+    }),
+    prisma.proposals.count({
+      where: {
+        ...adminQueueWhere,
+        admin_verifier_id: userId,
+        admin_side: AdminSide.NEEDS_RESUBMIT,
+      },
+    }),
+    prisma.proposalAdminVerifications.count({
+      where: {
+        verifier_id: userId,
+        decision: AdminVerificationDecision.LOLOS,
+        created_at: { gte: startOfDay },
+      },
+    }),
+    prisma.proposalAdminVerifications.count({
+      where: {
+        verifier_id: userId,
+        decision: AdminVerificationDecision.LOLOS,
+      },
+    }),
+  ]);
 
   return {
     antrean,
-    belum_diklaim: belumDiklaim,
-    diklaim_saya: diklaimSaya,
     revisi,
     lolos_hari_ini: lolosHariIni,
     total_lolos: totalLolos,
@@ -2956,7 +2928,6 @@ const assertVerifiableProposal = async (proposalId: number) => {
       status: true,
       lead_researcher_id: true,
       admin_verifier_id: true,
-      admin_claimed_at: true,
       admin_side: true,
       review_side: true,
     },
@@ -2991,76 +2962,6 @@ const assertVerifiableProposal = async (proposalId: number) => {
   return proposal;
 };
 
-export const claimAdminVerification = async (
-  proposalId: number,
-  userId: number,
-) => {
-  const proposal = await assertVerifiableProposal(proposalId);
-
-  // Ditugaskan ke orang lain → hanya verifikator bersangkutan yang boleh klaim.
-  if (proposal.admin_verifier_id && proposal.admin_verifier_id !== userId) {
-    throw new HttpError(
-      "Proposal ini ditugaskan ke verifikator lain. Tunggu hingga selesai atau minta penugasan diubah.",
-      409,
-    );
-  }
-
-  // Ditugaskan ke saya tapi belum mulai (admin_claimed_at null) → lanjut klaim.
-  // Baru "sudah Anda klaim" bila klaimnya memang sudah aktif.
-  if (proposal.admin_verifier_id === userId && proposal.admin_claimed_at) {
-    return {
-      message: "Proposal ini sudah Anda klaim.",
-      data: { proposalId, admin_verifier_id: userId },
-    };
-  }
-
-  // Guard DB (aman dari dua klaim bersamaan): bebas diklaim ATAU sudah
-  // ditugaskan kepada saya dan belum diklaim.
-  const claimed = await prisma.proposals.updateMany({
-    where: {
-      id: proposalId,
-      OR: [
-        { admin_verifier_id: null },
-        { admin_verifier_id: userId, admin_claimed_at: null },
-      ],
-    },
-    data: { admin_verifier_id: userId, admin_claimed_at: new Date() },
-  });
-
-  if (claimed.count === 0) {
-    throw new HttpError(
-      "Proposal ini baru saja diklaim verifikator lain. Muat ulang antrean.",
-      409,
-    );
-  }
-
-  return {
-    message: "Proposal berhasil diklaim. Selesaikan verifikasi atau lepaskan klaim.",
-    data: { proposalId, admin_verifier_id: userId },
-  };
-};
-
-export const releaseAdminVerificationClaim = async (
-  proposalId: number,
-  userId: number,
-) => {
-  await assertVerifiableProposal(proposalId);
-
-  const released = await prisma.proposals.updateMany({
-    where: { id: proposalId, admin_verifier_id: userId },
-    data: { admin_verifier_id: null, admin_claimed_at: null },
-  });
-
-  if (released.count === 0) {
-    throw new HttpError(
-      "Klaim tidak ditemukan — proposal ini bukan milik Anda atau sudah dilepas.",
-      409,
-    );
-  }
-
-  return { message: "Klaim verifikasi dilepas." };
-};
-
 export const submitAdminVerification = async (
   proposalId: number,
   userId: number,
@@ -3068,10 +2969,17 @@ export const submitAdminVerification = async (
 ) => {
   const proposal = await assertVerifiableProposal(proposalId);
 
-  if (proposal.admin_verifier_id && proposal.admin_verifier_id !== userId) {
+  if (!proposal.admin_verifier_id) {
     throw new HttpError(
-      "Proposal ini sedang diverifikasi oleh verifikator lain.",
+      "Proposal ini belum ditugaskan ke verifikator administrasi melalui tahap plotting.",
       409,
+    );
+  }
+
+  if (proposal.admin_verifier_id !== userId) {
+    throw new HttpError(
+      "Proposal ini ditugaskan kepada verifikator administrasi lain.",
+      403,
     );
   }
 
@@ -3118,8 +3026,7 @@ export const submitAdminVerification = async (
     checked: Boolean(checkedMap.get(item.kode)),
   }));
 
-  // Keputusan administrasi tidak menghapus penugasan verifikator —
-  // hanya klaimnya yang dilepas (admin_claimed_at → null):
+  // Keputusan administrasi tetap mempertahankan penugasan verifikator:
   // - REVISI: penugasan MELEKAT → yang sama memeriksa ulang setelah
   //   dosen resubmit.
   // - LOLOS: penugasan jadi jejak "siapa yang memeriksa"; bila proposal
@@ -3173,9 +3080,6 @@ export const submitAdminVerification = async (
           hasReviewer: Boolean(sudahTerplot),
         }),
         admin_side: adminSideBaru,
-        // Penugasan tetap melekat; hanya klaim yang dilepas agar
-        // siklus berikutnya (revisi/resubmit) harus klaim ulang.
-        admin_claimed_at: null,
       },
     });
 
@@ -3283,9 +3187,6 @@ export const revokeAdminVerification = async (
           reviewSide: proposal.review_side,
           hasReviewer: false,
         }),
-        // Penugasan verifikator MELEKAT — hanya klaim yang dilepas,
-        // jadi verifikator yang sama mengecek ulang proposal ini.
-        admin_claimed_at: null,
       },
     });
 

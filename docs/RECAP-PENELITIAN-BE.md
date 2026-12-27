@@ -1,11 +1,13 @@
 # RECAP — Modul Penelitian (Backend SIP3M)
 
-> **Tipe:** Dokumentasi sistem *as-is* — rekap keseluruhan kondisi backend modul penelitian saat ini.
-> **Sumber:** dibaca langsung dari kode BE `sip3m-be` (bukan usulan fitur baru).
-> **Basis kode:** branch `feat/review-paralel-blind` @ `b4a0839` (PR SIP3M/sip3m-be#91, belum merge) — mencakup alur pencairan **satu kali approve** (sudah di `main` via #90) + **review paralel & buta identitas**. Sebelumnya: `feat/pencairan-satu-approve` @ `0f720d1`.
-> **Versi:** 1.1 · **Tanggal:** 14 Desember 2026 *(v1.0 — 4 Desember 2026)*
-> **Terafiliasi:** `docs/prd-swimlane-modul-penelitian.md` (v1.2, branch `docs/review-paralel-blind`) — diagram swimlane end-to-end; dokumen ini melengkapinya dari sisi API/data/aturan.
-> **Perubahan v1.1:** review paralel (dua sisi keputusan independen `admin_side` × `review_side`, `status` agregat via `resolveProposalStatus`), `TOLAK` administrasi bukan terminal, hasil final bertahan lintas resubmit, buta identitas reviewer internal, reviewer kehilangan transisi status manual.
+> **Tipe:** Dokumentasi sistem *as-is* / *to-be* terkini — rekap keseluruhan kondisi backend modul penelitian saat ini.
+> **Sumber:** dibaca langsung dari kode BE `sip3m-be`.
+> **Basis kode:** branch `feat/research-plotting-parallel-review` (di atas `main` @ `16edd5b`).
+> **Versi:** 1.2 · **Tanggal:** 27 Desember 2026 *(v1.0 — 4 Des 2026 · v1.1 — 14 Des 2026)*
+> **Terafiliasi:** `docs/prd-swimlane-modul-penelitian.md` (v1.3) — diagram swimlane end-to-end; dokumen ini melengkapinya dari sisi API/data/aturan.
+> **Perubahan v1.2 (plotting wajib + `APPROVED` langsung ke Ketua LPPM):**
+> - **Plotting wajib pasca-submit & tanpa klaim mandiri:** `POST/DELETE /proposals/:id/admin-verification/claim` dihapus; `admin_claimed_at` tidak dipakai; verifikator tidak dapat di-clear ke `null`; antrean dan aksi verifikasi dikunci ke `admin_verifier_id = userId`.
+> - **`review_side = APPROVED` langsung menjadi `REVIEW_DONE`:** proposal langsung dapat diputus `KETUA_LPPM` tanpa menunggu `admin_side = LOLOS`; dosen tetap dapat edit/resubmit revisi administrasi saat `REVIEW_DONE` selama non-terminal (`canDosenEditOrSubmit`); `ACCEPTED`/`REJECTED` menutup antrean verifikasi administrasi.
 
 ---
 
@@ -32,7 +34,7 @@ Modul penelitian mengelola siklus proposal penelitian di LPPM: **pengajuan oleh 
 | Aktor | Role sistem | Peran dalam modul penelitian |
 |---|---|---|
 | Dosen pengusul | `DOSEN` | Membuat/mengedit proposal, submit, melihat proposal & review miliknya |
-| Reviewer Administrasi | `REVIEWER_ADMINISTRASI` | Gerbang verifikasi administrasi: klaim antrean, periksa kelengkapan (checklist), putus LOLOS/REVISI/TOLAK |
+| Reviewer Administrasi | `REVIEWER_ADMINISTRASI` | Verifikasi administrasi pada proposal yang telah di-plot kepadanya: periksa kelengkapan (checklist), putus LOLOS/REVISI/TOLAK |
 | Staff LPPM | `STAFF_LPPM` | Plotting reviewer & verifikator (manual/terpadu/bulk), reassign — **tanpa** hak mengubah status umum |
 | Reviewer internal | `REVIEWER` | Menilai proposal (skor 5 aspek), keputusan APPROVED/REJECTED/REVISION_* — **buta identitas** (hanya dokumen + RAB; identitas pengusul/anggota/fakultas `null`) |
 | Reviewer eksternal | `REVIEWER_EKSTERNAL` | Sama dengan `REVIEWER` (**termasuk buta identitas**) |
@@ -116,7 +118,7 @@ Sumber: `prisma/schema.prisma`. Kolom utama modul penelitian:
 | Naratif (wajib submit final) | `sumber_data_penelitian`, `detail_sumber_penelitian`, `tujuan_penelitian`, `metode_penelitian`, `abstrak` |
 | Status | `status` (`ProposalStatus` — **agregat turunan** dari kedua sisi, lihat §4.1), `submitted_at`, `created_at`, `updated_at` |
 | **Sisi keputusan (v1.1)** | `admin_side` (`AdminSide`: `PENDING`/`NEEDS_RESUBMIT`/`LOLOS`, default `PENDING`), `review_side` (`ReviewSide`: `PENDING`/`REVISION`/`APPROVED`/`REJECTED`, default `PENDING`) — **jangan diubah manual**; hanya endpoint sisi yang menulisnya |
-| Klaim verifikasi | `admin_verifier_id` → `users?`, `admin_claimed_at` (lock pool antrean; dilepas saat keputusan — **penugasan melekat**)|
+| Penugasan verifikator | `admin_verifier_id` → `users?` (wajib diisi lewat tahap plotting; melekat lintas siklus revisi). Kolom `admin_claimed_at` masih ada nullable di schema untuk kompatibilitas mundur, tetapi **tidak dibaca maupun ditulis** kode aktif. |
 
 Relasi: `reviews` (ProposalReviews), `reviewers` (ProposalReviewers), `pengabdianProject` (1:1), `adminVerifications` (riwayat).
 
@@ -189,9 +191,9 @@ Urutan aturan resolve (pertama cocok menang):
 
 ```
 review_side = REJECTED                       → REJECTED ⛔
+review_side = APPROVED                       → REVIEW_DONE   (langsung siap Ketua LPPM)
 admin_side  = NEEDS_RESUBMIT                 → ADMIN_REVISION
 review_side = REVISION                       → REVISION
-admin_side  = LOLOS + review APPROVED        → REVIEW_DONE   (menunggu Ketua)
 admin_side  = LOLOS                          → UNDER_REVIEW (sudah terplot) / ADMIN_VERIFIED (belum)
 selainnya                                    → SUBMITTED
 ```
@@ -200,11 +202,11 @@ Matriks lengkap `admin_side × review_side` → status:
 
 | `admin_side` ＼ `review_side` | `PENDING` | `REVISION` | `APPROVED` | `REJECTED` |
 |---|---|---|---|---|
-| **`PENDING`** | `SUBMITTED` | `REVISION` | `SUBMITTED` *(menunggu admin)* | **`REJECTED`** ⛔ |
-| **`NEEDS_RESUBMIT`** | `ADMIN_REVISION` | `ADMIN_REVISION` | `ADMIN_REVISION` *(APPROVED bertahan)* | **`REJECTED`** ⛔ |
+| **`PENDING`** | `SUBMITTED` | `REVISION` | **`REVIEW_DONE`** *(langsung siap Ketua)* | **`REJECTED`** ⛔ |
+| **`NEEDS_RESUBMIT`** | `ADMIN_REVISION` | `ADMIN_REVISION` | **`REVIEW_DONE`** *(siap Ketua; admin revisi paralel)* | **`REJECTED`** ⛔ |
 | **`LOLOS`** | `UNDER_REVIEW` (terplot) / `ADMIN_VERIFIED` (belum) | `REVISION` | **`REVIEW_DONE`** | **`REJECTED`** ⛔ |
 
-Resubmit (`PATCH /:id/submit`) mengkonsumsi **hanya sisi yang menunggu dosen**: `NEEDS_RESUBMIT`→`PENDING`, `REVISION`→`PENDING`; `LOLOS`/`APPROVED` **tidak disentuh** (sisi final tidak dicek ulang).
+Resubmit (`PATCH /:id/submit` dan `PUT /:id` dengan `is_draft=false`) mengkonsumsi **hanya sisi yang menunggu dosen**: `NEEDS_RESUBMIT`→`PENDING`, `REVISION`→`PENDING`; `LOLOS`/`APPROVED` **tidak disentuh** (sisi final tidak dicek ulang). Selama non-terminal, dosen tetap dapat mengedit/submit ulang revisi administrasi meski status agregat sudah `REVIEW_DONE` (`canDosenEditOrSubmit`).
 
 ### 4.2 Tabel transisi lengkap
 
@@ -255,14 +257,14 @@ Semua path di bawah ber-prefix **`/api`**. Kolom Permission = `requirePermission
 
 | # | Method | Endpoint | Permission | Catatan |
 |---|---|---|---|---|
-| 1 | GET | `/proposals/admin-verification/queue` | `proposal.verifikasi-administrasi` | Filter `?page&search&skema&admin_status=unclaimed\|mine\|all` |
+| 1 | GET | `/proposals/admin-verification/queue` | `proposal.verifikasi-administrasi` | Antrean proposal terplot ke user login (`admin_verifier_id = userId`); filter `?page&search&skema` |
 | 2 | GET | `/proposals/admin-verification/checklist` | idem | Master checklist aktif dari MasterReferensi |
-| 3 | GET | `/proposals/admin-verification/stats` | idem | Statistik antrean |
+| 3 | GET | `/proposals/admin-verification/stats` | idem | Statistik antrean & keputusan milik user login (`antrean`, `revisi`, `lolos_hari_ini`, `total_lolos`) |
 | 4 | GET | `/proposals/admin-verification/history` | idem | Riwayat keputusan; `?hanya_saya=true` |
-| 5 | POST | `/proposals/:id/admin-verification/claim` | idem | Klaim (guard DB anti-dua-klaim) |
-| 6 | DELETE | `/proposals/:id/admin-verification/claim` | idem | Lepas klaim (milik sendiri) |
-| 7 | POST | `/proposals/:id/admin-verification` | idem | Keputusan `LOLOS`/`REVISI`/`TOLAK` + checklist + catatan; **`TOLAK` → `NEEDS_RESUBMIT` (bukan terminal)**; guard sisi: `admin_side=LOLOS` → `409` |
-| 8 | POST | `/proposals/:id/admin-verification/revoke` | idem + **role `KETUA_LPPM`** | Tarik kembali — hanya bila `admin_side=LOLOS` + **non-terminal** (dari `ADMIN_VERIFIED`/`UNDER_REVIEW`/`REVIEW_DONE`); sisi review tidak disentuh |
+| 5 | POST | `/proposals/:id/admin-verification` | idem | Keputusan `LOLOS`/`REVISI`/`TOLAK` + checklist + catatan; wajib `admin_verifier_id = userId`; **`TOLAK` → `NEEDS_RESUBMIT` (bukan terminal)**; guard sisi: `admin_side=LOLOS` → `409` |
+| 6 | POST | `/proposals/:id/admin-verification/revoke` | idem + **role `KETUA_LPPM`** | Tarik kembali — hanya bila `admin_side=LOLOS` + **non-terminal** (dari `ADMIN_VERIFIED`/`UNDER_REVIEW`/`REVIEW_DONE`); sisi review tidak disentuh |
+
+> **Dihapus (v1.2):** `POST /proposals/:id/admin-verification/claim` dan `DELETE /proposals/:id/admin-verification/claim` (klaim & lepas klaim mandiri dihapus; verifikator wajib ditugaskan melalui tahap plotting).
 
 ### 5.2 CRUD & Status — `src/proposals/proposal.routes.ts`
 
@@ -286,8 +288,8 @@ Semua path di bawah ber-prefix **`/api`**. Kolom Permission = `requirePermission
 | 19 | POST | `/proposals/bulk-assign-reviewers` | `proposal.plotting` **+** `proposal.plotting-administrasi` | Massal: `reviewerId`/`adminVerifierId` opsional; respons `success[]`/`failed[]` |
 | 20 | GET | `/proposals/:id/reviewer-candidates` | `proposal.plotting` | Kandidat reviewer (eligible/COI/bobot beban) + hasil plotting |
 | 21 | POST | `/proposals/:id/reviewer` | `proposal.plotting` | Plot manual — **hanya bila belum terplot** (sudah → `409` → arahkan PUT) |
-| 22 | POST | `/proposals/:id/plotting` | `proposal.plotting` **+** `proposal.plotting-administrasi` | **Plotting terpadu**: `reviewerId` dan/atau `adminVerifierId` (number=tugaskan, null=bersihkan) dalam 1 transaksi |
-| 23 | PUT | `/proposals/:id/admin-verifier` | `proposal.plotting-administrasi` | Set/ganti/bersihkan verifikator saja |
+| 20 | POST | `/proposals/:id/plotting` | `proposal.plotting` **+** `proposal.plotting-administrasi` | **Plotting terpadu**: `reviewerId` dan/atau `adminVerifierId` (integer positif; tidak dapat `null`) dalam 1 transaksi |
+| 21 | PUT | `/proposals/:id/admin-verifier` | `proposal.plotting-administrasi` | Set/ganti verifikator saja (non-terminal & `admin_side ≠ LOLOS`; tidak dapat `null`) |
 | 24 | PUT | `/proposals/:id/reviewer` | `proposal.plotting` | Reassign (sudah terplot); COI tetap diblokir, lintas fakultas diizinkan |
 | 25 | PUT | `/proposals/:id/evaluate` | `proposal.review` | Penilaian: draft (`is_draft:true`) atau final + `decision` |
 | 26 | GET | `/proposals/:id/reviews` | `proposal.lihat-review` | Hasil review (untuk FE tab catatan reviewer) |
@@ -316,20 +318,21 @@ Semua path di bawah ber-prefix **`/api`**. Kolom Permission = `requirePermission
 | 37 | POST | `/pengabdian/proposals/:proposalId/project` | `pengabdian.kelola` | Buat proyek manual (override; otomatisnya jalan di `ACCEPTED`) |
 | 38 | GET | `/pengabdian/proposals/:proposalId/project` | `pengabdian.lihat` | Baca proyek per proposal |
 
-**Total: 38 endpoint** — 26 inti proposal, 5 keuangan, 2 monitoring, 1 export, 2 dashboard, 2 proyek-terkait.
+**Total: 36 endpoint** — 24 inti proposal, 5 keuangan, 2 monitoring, 1 export, 2 dashboard, 2 proyek-terkait.
 
 ---
 
 ## 6. Alur End-to-End
 
-Ringkasan satu baris per tahap (detail diagram, swimlane, dan percabangan: **`docs/prd-swimlane-modul-penelitian.md`** di branch `docs/swimlane-penelitian`):
+Ringkasan satu baris per tahap (detail diagram, swimlane, dan percabangan: **`docs/prd-swimlane-modul-penelitian.md`**):
 
 ```
 Dosen (P-01…P-04) → Submit
-  → Reviewer Administrasi (V-01…V-04): klaim → checklist → LOLOS/REVISI/TOLAK
-  → Staff LPPM (T-01…T-05): plotting manual/terpadu/bulk/reassign
-  → Reviewer (R-01…R-04): skor 5 aspek terbobot → APPROVED/REJECTED/REVISION_*
-  → Ketua LPPM (K-01/K-02): ACCEPTED (anggaran DISETUJUI + proyek otomatis) / REJECTED
+  → Staff/Ketua LPPM (T-01…T-05): plotting wajib (verifikator &/atau reviewer)
+  → Paralel:
+      • Reviewer Administrasi (V-01/V-04): checklist → LOLOS/REVISI/TOLAK
+      • Reviewer (R-01…R-04): skor 5 aspek terbobot → APPROVED (langsung REVIEW_DONE) / REJECTED / REVISION_*
+  → Ketua LPPM (K-01/K-02): ACCEPTED (anggaran DISETUJUI + proyek otomatis; terminal) / REJECTED
   → Keuangan (F-01/F-02): input pencairan → TERCAIRKAN → ringkasan + notifikasi dosen (F-03/S-02)
 ```
 
@@ -354,13 +357,13 @@ Fakta kunci yang berlaku untuk gambar apa pun:
 
 ### 7.2 Verifikasi Administrasi (REVIEWER_ADMINISTRASI)
 
-- Antrean = **guard sisi** `adminQueueWhere` (v1.1): `admin_side ∈ {PENDING, NEEDS_RESUBMIT}` + status non-terminal (`SUBMITTED`/`ADMIN_REVISION`/`REVISION`) — **bukan lagi `ADMIN_QUEUE_STATUSES`**; proposal `REVISION` ikut masuk (verifikasi paralel dengan review). `admin_side=LOLOS` → `409` "tidak perlu diperiksa ulang".
-- **Klaim:** guard DB `admin_verifier_id IS NULL` (anti-dua-klaim); ditugaskan ke orang lain → `409`; ditugaskan ke saya tapi belum mulai → klaim lanjut.
+- Antrean = **guard sisi + plotting wajib** `adminQueueWhere` (v1.2): `admin_verifier_id = userId`, `admin_side ∈ {PENDING, NEEDS_RESUBMIT}`, + status non-terminal (`∉ {DRAFT, ACCEPTED, REJECTED}`). Proposal yang belum di-plot (`admin_verifier_id = null`) tidak masuk antrean; `admin_side=LOLOS` → `409` "tidak perlu diperiksa ulang".
+- **Otorisasi penugasan:** hanya `admin_verifier_id` yang di-plot yang boleh memverifikasi (`null` → `409`, milik orang lain → `403`). Tidak ada klaim mandiri (`POST/DELETE .../claim` dihapus).
 - **Keputusan (`POST /:id/admin-verification`):**
   - `LOLOS` → **semua** item checklist wajib centang (ada yang kosong → `400`); `admin_side=LOLOS`; status = resolve → `REVIEW_DONE` (review `APPROVED`) / `UNDER_REVIEW` (terplot) / `ADMIN_VERIFIED` (belum).
-  - `REVISI` → `catatan` wajib; `admin_side=NEEDS_RESUBMIT` → status `ADMIN_REVISION`.
-  - `TOLAK` → alasan wajib; `admin_side=NEEDS_RESUBMIT` → status `ADMIN_REVISION` — **bukan terminal** (v1.1); pesan notifikasi *"Proposal Ditolak (Administrasi)"* menjelaskan proposal dikembalikan untuk diperbaiki.
-  - Selalu: snapshot checklist + baris riwayat ditulis, **klaim dilepas** (`admin_claimed_at=null`) tapi **penugasan verifikator melekat** (yang sama memeriksa ulang), notifikasi ke dosen, audit `VERIFY_ADMIN`.
+  - `REVISI` → `catatan` wajib; `admin_side=NEEDS_RESUBMIT` → status `ADMIN_REVISION` (atau tetap `REVIEW_DONE` bila `review_side=APPROVED`).
+  - `TOLAK` → alasan wajib; `admin_side=NEEDS_RESUBMIT` → status `ADMIN_REVISION` (atau tetap `REVIEW_DONE` bila `review_side=APPROVED`) — **bukan terminal**; pesan notifikasi *"Proposal Ditolak (Administrasi)"* menjelaskan proposal dikembalikan untuk diperbaiki.
+  - Selalu: snapshot checklist + baris riwayat ditulis, **penugasan verifikator tetap melekat** (yang sama memeriksa ulang), notifikasi ke dosen, audit `VERIFY_ADMIN`.
 - **Revoke (Ketua LPPM saja):** hanya bila `admin_side=LOLOS` + **non-terminal** (dari `ADMIN_VERIFIED`/`UNDER_REVIEW`/`REVIEW_DONE`) → `admin_side=PENDING`, status resolve, riwayat `TARIK_KEMBALI`, notifikasi dosen — **sisi review tidak disentuh**.
 
 ### 7.3 Plotting (STAFF_LPPM / KETUA_LPPM)
@@ -368,10 +371,10 @@ Fakta kunci yang berlaku untuk gambar apa pun:
 - **Status yang boleh diplot** (`PLOTTING_STATUSES`): `SUBMITTED`, `ADMIN_REVISION`, `REVISION`, `ADMIN_VERIFIED` — **plot lebih awal diizinkan** (penugasan menunggu lolos verifikasi) dan saat revisi ilmiah (`REVISION`). Selain itu → `409` dengan pesan: *"Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED."*
 - **Gate berurutan:** status diturunkan `resolveProposalStatus` — `UNDER_REVIEW` **hanya bila `admin_side` sudah `LOLOS`** (bila belum: relasi tersimpan, **status tetap**, notifikasi dosen *"sedang ditinjau"* **belum** dikirim — `V-04 LOLOS` akan mendorongnya otomatis). Plot saat admin `LOLOS` + review `APPROVED` → `REVIEW_DONE` (praktis tidak terjadi — status itu sudah keluar dari `PLOTTING_STATUSES`).
 - Urutan cek `POST /:id/reviewer`: **(1) sudah terplot? → `409`** (didahulukan, arahkan ke PUT) → **(2) status di `PLOTTING_STATUSES`? → `409`** → reviewer valid/aktif/role `REVIEWER*`? → `404` → COI ketua? → `409` → COI anggota tim? → `409` → (di transaksi: cek ulang terplot, buat relasi, set status resolve, notifikasi).
-- **Plotting terpadu** (`POST /:id/plotting`): `reviewerId` dan/atau `adminVerifierId` dalam **satu transaksi**; minimal satu terisi (`400`); `adminVerifierId: null` = bersihkan (kembali antrean klaim bebas), `undefined` = tidak disentuh.
+- **Plotting terpadu** (`POST /:id/plotting`): `reviewerId` dan/atau `adminVerifierId` (integer positif) dalam **satu transaksi**; minimal satu terisi (`400`); tidak dapat di-set `null`.
 - **Bulk** (`POST /bulk-assign-reviewers`): reviewer divalidasi **sekali di awal** (invalid → seluruh request `404`); per proposal: sudah terplot / status ∉ `PLOTTING_STATUSES` → **skip ke `failed[]`**; COI diperiksa per proposal; notifikasi dosen hanya untuk yang statusnya jadi `UNDER_REVIEW`.
 - **Reassign** (`PUT /:id/reviewer`): untuk proposal **sudah terplot**; **diblokir bila `review_side ∈ {APPROVED, REJECTED}`** (keputusan final tidak bisa disiasati ganti reviewer); COI tetap diblokir; **lintas fakultas diizinkan**; **`review_side` direset `PENDING`** (reviewer baru menilai ulang) + status diturunkan ulang resolve; tanpa notifikasi.
-- **Verifikator** (`PUT /:id/admin-verifier`): role `REVIEWER_ADMINISTRASI`, aktif; COI diblokir.
+- **Verifikator** (`PUT /:id/admin-verifier`): role `REVIEWER_ADMINISTRASI`, aktif; COI diblokir; berlaku selama non-terminal dan `admin_side ≠ LOLOS` (tidak dapat di-set `null`).
 
 ### 7.4 Review Ilmiah (REVIEWER / REVIEWER_EKSTERNAL)
 
@@ -381,9 +384,9 @@ Fakta kunci yang berlaku untuk gambar apa pun:
 - **Draft** (`is_draft:true`): boleh selama belum final (guard sisi `APPROVED`/`REJECTED`); upsert baris sendiri; `total_score` dihitung bila ke-5 skor terisi.
 - **Final** (`is_draft:false`): **hanya saat `review_side = PENDING`** — `APPROVED` → `400` "menunggu keputusan akhir Ketua"; `REJECTED`/status terminal → `400` "keputusan final"; `REVISION` → `400` "menunggu perbaikan dosen — nilai ulang setelah resubmit". Inilah pengganti guard berbasis `UNDER_REVIEW` lama.
 - **Skor terbobot 0–100** (1 desimal): perumusan **20%** + tinjauan **20%** + metode **25%** + anggaran **15%** + luaran **20%** — sama dengan form FE.
-- **`decision` → `review_side` + status resolve:** `APPROVED` → `review_side=APPROVED`, status = `REVIEW_DONE` bila admin `LOLOS`, selainnya menunggu · `REJECTED` → `review_side=REJECTED` → `REJECTED` (final reviewer) · `REVISION_MINOR/MAJOR` → `review_side=REVISION` → `REVISION` (atau `ADMIN_REVISION` bila admin `NEEDS_RESUBMIT`).
+- **`decision` → `review_side` + status resolve:** `APPROVED` → `review_side=APPROVED` → **`REVIEW_DONE` langsung** (siap diputus Ketua LPPM tanpa menunggu administrasi `LOLOS`) · `REJECTED` → `review_side=REJECTED` → `REJECTED` (final reviewer) · `REVISION_MINOR/MAJOR` → `review_side=REVISION` → `REVISION` (atau `ADMIN_REVISION` bila admin `NEEDS_RESUBMIT`).
 - `kekuatan_proposal`/`kelemahan_proposal`/`rekomendasi_akhir` **wajib** saat final; `revision_deadline` opsional (ISO datetime).
-- Notifikasi dosen: "Review Selesai — Menunggu Keputusan" / **"Review Selesai — Menunggu Verifikasi Administrasi"** (admin belum `LOLOS`) / "Proposal Ditolak" / "Proposal Perlu Revisi".
+- Notifikasi dosen: "Review Selesai — Menunggu Keputusan" / "Proposal Ditolak" / "Proposal Perlu Revisi".
 
 ### 7.5 Keputusan Akhir & Pencairan
 

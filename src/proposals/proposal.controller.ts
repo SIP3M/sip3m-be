@@ -43,8 +43,6 @@ import {
   getAdminVerificationChecklist,
   getAdminVerificationStats,
   getAdminVerificationHistory,
-  claimAdminVerification,
-  releaseAdminVerificationClaim,
   submitAdminVerification,
   revokeAdminVerification,
   isBlindRole,
@@ -703,9 +701,7 @@ export const plottingController = async (
 
 /**
  * PUT /proposals/:id/admin-verifier
- * Set / ganti / bersihkan penugasan verifikator administrasi saja
- * (reviewer tidak disentuh). `verifierId: null` = kembali ke antrean
- * klaim bebas.
+ * Set / ganti penugasan verifikator administrasi saja (reviewer tidak disentuh).
  */
 export const setAdminVerifierController = async (
   req: AuthenticatedRequest,
@@ -859,7 +855,6 @@ export const getAdminVerificationQueueController = async (
       page: parsed.data.page,
       search: parsed.data.search,
       skema: parsed.data.skema,
-      adminStatus: parsed.data.admin_status,
       userId: Number(req.user.userId),
     });
 
@@ -958,70 +953,6 @@ export const getAdminVerificationHistoryController = async (
     console.error("[ADMIN_VERIFICATION_HISTORY_ERROR]", error);
     return res.status(500).json({
       message: "Terjadi kesalahan pada server saat mengambil riwayat.",
-    });
-  }
-};
-
-export const claimAdminVerificationController = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<Response> => {
-  try {
-    if (!req.user?.userId) {
-      throw new HttpError("Unauthorized", 401);
-    }
-
-    const proposalId = Number(req.params.id);
-    if (Number.isNaN(proposalId) || proposalId <= 0) {
-      return res.status(400).json({ message: "ID proposal tidak valid." });
-    }
-
-    const result = await claimAdminVerification(
-      proposalId,
-      Number(req.user.userId),
-    );
-
-    return res.status(200).json(result);
-  } catch (error) {
-    if (error instanceof HttpError) {
-      return res.status(error.statusCode).json({ message: error.message });
-    }
-
-    console.error("[ADMIN_VERIFICATION_CLAIM_ERROR]", error);
-    return res.status(500).json({
-      message: "Terjadi kesalahan pada server saat klaim verifikasi.",
-    });
-  }
-};
-
-export const releaseAdminVerificationClaimController = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<Response> => {
-  try {
-    if (!req.user?.userId) {
-      throw new HttpError("Unauthorized", 401);
-    }
-
-    const proposalId = Number(req.params.id);
-    if (Number.isNaN(proposalId) || proposalId <= 0) {
-      return res.status(400).json({ message: "ID proposal tidak valid." });
-    }
-
-    const result = await releaseAdminVerificationClaim(
-      proposalId,
-      Number(req.user.userId),
-    );
-
-    return res.status(200).json(result);
-  } catch (error) {
-    if (error instanceof HttpError) {
-      return res.status(error.statusCode).json({ message: error.message });
-    }
-
-    console.error("[ADMIN_VERIFICATION_RELEASE_ERROR]", error);
-    return res.status(500).json({
-      message: "Terjadi kesalahan pada server saat melepas klaim verifikasi.",
     });
   }
 };

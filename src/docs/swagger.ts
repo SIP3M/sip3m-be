@@ -4020,15 +4020,13 @@ Endpoint untuk mengubah status proposal oleh Admin atau Reviewer.
 
 | Role | Dari Status | Ke Status |
 |------|-------------|------------|
-| KETUA_LPPM | SUBMITTED | ADMIN_VERIFIED, REJECTED |
 | KETUA_LPPM | REVIEW_DONE | ACCEPTED, REJECTED |
-| STAFF_LPPM | SUBMITTED | ADMIN_VERIFIED, REJECTED |
-| REVIEWER / REVIEWER_EKSTERNAL | ADMIN_VERIFIED | UNDER_REVIEW |
-| REVIEWER / REVIEWER_EKSTERNAL | UNDER_REVIEW | REVISION |
+| STAFF_LPPM | *(semua)* | *(kosong — selalu 400; pakai endpoint khusus)* |
+| REVIEWER / REVIEWER_EKSTERNAL | *(semua)* | *(kosong — selalu 400; pakai PUT /proposals/{id}/evaluate)* |
 
 **Alur keputusan:**
-- Reviewer hanya memberikan **rekomendasi** melalui endpoint evaluate: \`APPROVED\` → status \`REVIEW_DONE\` (menunggu keputusan akhir), \`REJECTED\` → \`REJECTED\` (final), revisi → \`REVISION\`.
-- **Keputusan akhir (ACCEPTED/REJECTED) hanya oleh KETUA_LPPM** dari status \`REVIEW_DONE\`.
+- Reviewer hanya memberikan **rekomendasi** melalui endpoint evaluate: \`APPROVED\` → langsung berstatus \`REVIEW_DONE\` (siap diputus Ketua LPPM tanpa menunggu administrasi \`LOLOS\`), \`REJECTED\` → \`REJECTED\` (final), revisi → \`REVISION\` (atau \`ADMIN_REVISION\` bila administrasi \`NEEDS_RESUBMIT\`).
+- **Keputusan akhir (ACCEPTED/REJECTED) hanya oleh KETUA_LPPM** dari status \`REVIEW_DONE\`. \`ACCEPTED\`/\`REJECTED\` menutup antrean verifikasi administrasi (terminal).
 
 **Catatan:**
 - Keputusan admin (KETUA_LPPM/STAFF_LPPM) **tidak** mencatat riwayat review di tabel \`ProposalReviews\` — riwayat review hanya berisi catatan reviewer asli.
@@ -4251,9 +4249,9 @@ Endpoint untuk reviewer melakukan penilaian proposal.
 - 'is_draft: false' → submit final (semua field penilaian wajib, status proposal berubah sesuai keputusan reviewer).
 
 **Keputusan submit yang diperbolehkan (status hasil review):**
-- REVIEW_DONE → rekomendasi "Layak Didanai" (\`decision: APPROVED\`). Status proposal menjadi \`REVIEW_DONE\` (menunggu keputusan akhir Ketua LPPM — proyek pengabdian belum dibuat).
+- REVIEW_DONE → rekomendasi "Layak Didanai" (\`decision: APPROVED\`). Status proposal langsung menjadi \`REVIEW_DONE\` (siap diputus Ketua LPPM tanpa menunggu verifikasi administrasi \`LOLOS\`, sementara administrasi tetap berjalan paralel hingga putusan final).
 - REJECTED → "Tidak Layak Didanai" (\`decision: REJECTED\`). Keputusan final reviewer, proposal langsung \`REJECTED\`.
-- REVISION → proposal dikembalikan ke dosen untuk revisi.
+- REVISION → proposal dikembalikan ke dosen untuk revisi (\`REVISION\`, atau \`ADMIN_REVISION\` bila sisi administrasi \`NEEDS_RESUBMIT\`).
           `,
           security: [{ bearerAuth: [] }],
           parameters: [
@@ -4757,7 +4755,7 @@ Endpoint untuk plotting **banyak proposal sekaligus** dalam dua mode:
 - STAFF_LPPM
 
 **Aturan umum (per proposal):**
-- Proposal harus berstatus \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` dan belum pernah terplot — yang bermasalah **dilewati dan masuk daftar \`failed\`** beserta alasannya (proses proposal lain tetap lanjut).
+- Proposal harus berstatus \`SUBMITTED\`, \`ADMIN_REVISION\`, \`REVISION\`, atau \`ADMIN_VERIFIED\` dan belum pernah terplot reviewer — yang bermasalah **dilewati dan masuk daftar \`failed\`** beserta alasannya (proses proposal lain tetap lanjut).
 
 **Aturan pemilihan reviewer mode otomatis:**
 - User aktif dengan role REVIEWER / REVIEWER_EKSTERNAL, fakultasnya sama dengan fakultas proposal (sebidang).
@@ -4772,12 +4770,12 @@ Endpoint untuk plotting **banyak proposal sekaligus** dalam dua mode:
 - Satu verifikator yang sama ditugaskan ke SEMUA proposal yang berhasil (plotting massal seragam).
 - Kombinasi beda-beda per proposal dilakukan lewat \`POST /proposals/{id}/plotting\`.
 - Divalidasi sekali di awal (aktif + role REVIEWER_ADMINISTRASI); COI diperiksa per proposal.
-- Bila proposal sedang dikerjakan verifikator lain → masuk \`failed\`.
+- Penugasan verifikator wajib dilakukan lewat tahap plotting (tidak ada klaim mandiri oleh verifikator).
 - Butuh permission \`proposal.plotting-administrasi\` juga.
 
 **Setelah berhasil (per proposal):**
 - Data reviewer disimpan ke tabel \`ProposalReviewers\`.
-- Status → \`UNDER_REVIEW\` hanya bila proposal sudah \`ADMIN_VERIFIED\`; selain itu status tetap (gate tetap berurutan — \`LOLOS\` nanti mendorong ke \`UNDER_REVIEW\` karena reviewer sudah terplot).
+- Status diturunkan lewat \`resolveProposalStatus\`: menjadi \`UNDER_REVIEW\` bila administrasi sudah \`LOLOS\`, selainnya status tetap (review dan verifikasi berjalan paralel).
 - Notifikasi dikirim ke reviewer, verifikator administrasi (bila ditugaskan), dan pemilik proposal (bila review langsung dimulai).
 - Hasil sukses menyertakan \`reviewerId\`, \`reviewerName\`, dan bila diisi \`adminVerifierId\`/\`adminVerifierName\` — tampilkan ke admin sebagai hasil plotting.
 
@@ -5357,18 +5355,14 @@ Endpoint **plotting terpadu**: satu transaksi menugaskan reviewer ilmiah dan/ata
 
 **Aturan:**
 - **Minimal satu field terisi** (\`reviewerId\` dan/atau \`adminVerifierId\`) — keduanya kosong → 400.
-- Berlaku di status \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` — penugasan bisa dilakukan **sebelum** verifikasi administrasi selesai (gate tetap berurutan).
-- \`reviewerId\`: reviewer harus aktif + role REVIEWER/REVIEWER_EKSTERNAL; **sudah terplot → 409** (gunakan \`PUT /proposals/{id}/reviewer\`).
-- \`adminVerifierId\` number → tugaskan; \`null\` → bersihkan (kembali ke antrean klaim bebas); tidak dikirim → tidak disentuh.
+- Untuk \`reviewerId\`: berlaku di status \`SUBMITTED\`, \`ADMIN_REVISION\`, \`REVISION\`, atau \`ADMIN_VERIFIED\`. Reviewer harus aktif + role REVIEWER/REVIEWER_EKSTERNAL; **sudah terplot → 409** (gunakan \`PUT /proposals/{id}/reviewer\`).
+- Untuk \`adminVerifierId\`: berlaku selama proposal non-terminal dan \`admin_side\` belum \`LOLOS\` (termasuk \`REVIEW_DONE\`). Hanya menerima ID integer valid (penugasan verifikator tidak dapat dikosongkan ke \`null\`).
 - Verifikator harus aktif + role REVIEWER_ADMINISTRASI; **konflik kepentingan DIBLOKIR** (bukan ketua/anggota tim).
-- Tidak boleh menarik penugasan yang **sedang dikerjakan** verifikator lain → 409.
 
 **Status akhir:**
-- Reviewer ditugaskan DAN proposal \`ADMIN_VERIFIED\` → \`UNDER_REVIEW\` (review langsung dimulai).
-- Selain itu status **tetap** — misal \`SUBMITTED\` → tetap \`SUBMITTED\`; nanti saat administrasi \`LOLOS\`, \`submitAdminVerification\` mendorong ke \`UNDER_REVIEW\` bila reviewer sudah terplot.
-- Tanpa pilihan verifikator (\`adminVerifierId\` tidak dikirim/\`null\`) → proposal tetap di sistem klaim bebas.
+- Status diturunkan lewat \`resolveProposalStatus\`: jika reviewer ditugaskan dan \`admin_side = LOLOS\` → \`UNDER_REVIEW\`; selain itu status **tetap** (kedua sisi berjalan paralel; reviewer dapat langsung menilai dan verifikator dapat memeriksa setelah ditugaskan).
 
-**Notifikasi:** verifikator administrasi (bila ditugaskan), reviewer (bila ditugaskan), pemilik proposal (hanya bila review langsung dimulai).
+**Notifikasi:** verifikator administrasi (bila ditugaskan), reviewer (bila ditugaskan), pemilik proposal (hanya bila status berubah menjadi \`UNDER_REVIEW\`).
 
 **Catatan:** kombinasi beda-beda per proposal (mis. prop A → reviewer X + adm Y, prop B → reviewer Z + adm Y) dilakukan endpoint ini per proposal; untuk massal seragam pakai \`POST /proposals/bulk-assign-reviewers\`.
           `,
@@ -5396,9 +5390,8 @@ Endpoint **plotting terpadu**: satu transaksi menugaskan reviewer ilmiah dan/ata
                     },
                     adminVerifierId: {
                       type: "number",
-                      nullable: true,
                       description:
-                        "ID verifikator administrasi — number = tugaskan, null = bersihkan, tidak dikirim = tidak disentuh.",
+                        "ID verifikator administrasi (wajib integer positif bila dikirim; tidak dapat di-clear ke null).",
                       example: 943,
                     },
                   },
@@ -5409,16 +5402,12 @@ Endpoint **plotting terpadu**: satu transaksi menugaskan reviewer ilmiah dan/ata
                     value: { reviewerId: 5, adminVerifierId: 943 },
                   },
                   hanyaReviewer: {
-                    summary: "Hanya reviewer (verifikator tetap klaim bebas)",
+                    summary: "Hanya reviewer (verifikator dapat menyusul lewat plotting)",
                     value: { reviewerId: 5 },
                   },
                   hanyaVerifikator: {
                     summary: "Hanya verifikator — reviewer menyusul",
                     value: { adminVerifierId: 943 },
-                  },
-                  bersihkan: {
-                    summary: "Bersihkan penugasan verifikator",
-                    value: { adminVerifierId: null },
                   },
                 },
               },
@@ -5504,10 +5493,10 @@ Endpoint **plotting terpadu**: satu transaksi menugaskan reviewer ilmiah dan/ata
                 "application/json": {
                   examples: {
                     wrongStatus: {
-                      summary: "Status di luar SUBMITTED/ADMIN_REVISION/ADMIN_VERIFIED",
+                      summary: "Status di luar SUBMITTED/ADMIN_REVISION/REVISION/ADMIN_VERIFIED",
                       value: {
                         message:
-                          "Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: UNDER_REVIEW.",
+                          "Plotting hanya bisa dilakukan untuk proposal berstatus SUBMITTED, ADMIN_REVISION, REVISION, atau ADMIN_VERIFIED. Status saat ini: UNDER_REVIEW.",
                       },
                     },
                     alreadyPlotted: {
@@ -5545,21 +5534,18 @@ Endpoint **plotting terpadu**: satu transaksi menugaskan reviewer ilmiah dan/ata
       "/proposals/{id}/admin-verifier": {
         put: {
           tags: ["Proposal"],
-          summary: "Set / ganti / bersihkan penugasan verifikator administrasi",
+          summary: "Set / ganti penugasan verifikator administrasi",
           description: `
-Mengubah **hanya** penugasan verifikator administrasi (reviewer tidak disentuh) — dipakai FE untuk mengedit penugasan yang sudah ada.
+Mengubah **hanya** penugasan verifikator administrasi (reviewer tidak disentuh) — dipakai FE untuk menugaskan atau mengganti verifikator administrasi pada tahap plotting.
 
 **Role akses (permission \`proposal.plotting-administrasi\`):**
 - KETUA_LPPM
 - STAFF_LPPM
 
 **Aturan:**
-- Berlaku di status \`SUBMITTED\`, \`ADMIN_REVISION\`, atau \`ADMIN_VERIFIED\` — selain itu 409.
-- \`verifierId\` number → tugaskan/menimpa; **sama dengan yang sekarang → 409**.
-- \`verifierId\` null → bersihkan (kembali ke antrean klaim bebas); bila memang tidak ada penugasan → 409.
+- Berlaku selama proposal non-terminal (bukan \`DRAFT\`/\`ACCEPTED\`/\`REJECTED\`) dan \`admin_side\` belum \`LOLOS\` — selain itu 409.
+- \`verifierId\` wajib integer positif (tidak dapat dikosongkan ke \`null\`); **sama dengan yang sekarang → 409**.
 - Verifikator harus aktif + role REVIEWER_ADMINISTRASI; **konflik kepentingan DIBLOKIR**.
-- Penugasan lama yang **sedang dikerjakan** (\`admin_claimed_at\` terisi) tidak boleh ditarik → 409.
-- Klaim selalu di-reset — verifikator baru harus klik Klaim untuk mulai.
 
 **Catatan:** penugasan **melekat** saat siklus revisi (REVISI / tarik-kembali tidak menghapusnya).
           `,
@@ -5582,15 +5568,13 @@ Mengubah **hanya** penugasan verifikator administrasi (reviewer tidak disentuh) 
                   properties: {
                     verifierId: {
                       type: "number",
-                      nullable: true,
-                      description: "ID verifikator baru, atau null untuk membersihkan.",
+                      description: "ID verifikator administrasi yang ditugaskan.",
                       example: 943,
                     },
                   },
                 },
                 examples: {
                   tugaskan: { value: { verifierId: 943 } },
-                  bersihkan: { value: { verifierId: null } },
                 },
               },
             },
@@ -5650,22 +5634,22 @@ Mengubah **hanya** penugasan verifikator administrasi (reviewer tidak disentuh) 
             },
             409: {
               description:
-                "Status tidak mengizinkan / verifikator sama / sedang dikerjakan / tidak ada penugasan",
+                "Status tidak mengizinkan / verifikator sudah LOLOS / verifikator sama / konflik kepentingan",
               content: {
                 "application/json": {
                   examples: {
                     wrongStatus: {
-                      summary: "Status di luar yang diizinkan",
+                      summary: "Status terminal atau DRAFT",
                       value: {
                         message:
-                          "Penugasan verifikator hanya bisa diubah untuk status SUBMITTED, ADMIN_REVISION, atau ADMIN_VERIFIED. Status saat ini: UNDER_REVIEW.",
+                          "Penugasan verifikator tidak bisa diubah untuk status ACCEPTED.",
                       },
                     },
-                    inProgress: {
-                      summary: "Sedang dikerjakan verifikator lain",
+                    alreadyLolos: {
+                      summary: "Sudah lolos verifikasi administrasi",
                       value: {
                         message:
-                          "Proposal sedang dikerjakan verifikator lain — tunggu hingga selesai sebelum mengganti penugasan.",
+                          "Proposal sudah lolos verifikasi administrasi — penugasan verifikator tidak perlu diubah.",
                       },
                     },
                     sameVerifier: {
